@@ -240,6 +240,8 @@ bash run.sh eval --task occ --work-dir "$out/occ" --checkpoint "$out/occ/best.pt
 bash run.sh report --root "$out"
 ```
 
+如果已经保存逐轮预测，可用 `bash run.sh report --root work_dirs/study --data data/mini --rescore --output work_dirs/review` 复算各轮检测分数，不改动训练记录。打开 `work_dirs/review/index.html`，拖动轮次可查看该轮全验证集的 mAP 和 NDS 或 NDS_custom。逐轮明细在 `epoch_metrics.json` 中。复算时需保持原验证帧及标注一致。
+
 ## C++ 推理与三端验收
 
 使用上一步的模型执行 `bash tools/custom_bev/run.sh all`。完整依赖、引擎目录和验收阈值见 [部署说明](tools/custom_bev/README.md)。只训练了检测模型时可以设 `TASK=det`。项目内包含所需的池化插件源码，可单独构建。

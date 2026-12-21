@@ -13,6 +13,7 @@ from matplotlib.ticker import MaxNLocator, PercentFormatter
 import numpy as np
 
 from .dataset import LidarFrameDataset
+from .detection_metrics import ground_truth, score_records, summary as score_summary
 from .evaluate import match
 from .geometry import read_box, read_json, write_json
 
@@ -108,7 +109,7 @@ def pack(mask):
     return base64.b64encode(np.packbits(mask).tobytes()).decode('ascii')
 
 
-def snapshot_data(root, data, settings, histories):
+def snapshot_data(root, data, settings, histories, rescore=False):
     det_cfg, occ_cfg = [s['config'] for s in settings]
     for key in ('pc_range', 'bev_step'):
         if det_cfg[key] != occ_cfg[key]:
@@ -122,6 +123,8 @@ def snapshot_data(root, data, settings, histories):
                            gt=xy_boxes(gt), det=[], occ=[]))
     if not frames:
         raise ValueError('No validation frames')
+    if rescore:
+        truth = list(ground_truth(data, 'val'))
     for row in histories[0]:
         epoch = row['epoch']
         pred = read_json(root / 'det' / 'epochs' / f'{epoch:03d}.json')
@@ -142,6 +145,9 @@ def snapshot_data(root, data, settings, histories):
             item['det'].append(xy_boxes(boxes, set(p[0] for p in pairs)))
         if any(totals[k] != row['metrics'][k] for k in ('gt', 'predicted', 'matches')):
             raise ValueError(f'Detection statistics differ at epoch {epoch}')
+        if rescore:
+            scores = score_records(truth, pred, ds.CLASSES, ds.pc_range, ds.single_class)
+            row['metrics'].update(score_summary(scores))
     volume = bytearray()
     for row in histories[1]:
         epoch = row['epoch']
@@ -177,14 +183,21 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, default=Path('work_dirs/study'))
     p.add_argument('--data', type=Path, default=Path('data/mini'))
+    p.add_argument('--output', type=Path, help='write report separately from the input runs')
+    p.add_argument('--rescore', action='store_true', help='recompute detection scores from saved JSON')
     args = p.parse_args()
     root = args.root
     settings, histories = zip(*(read_run(root, t) for t in ('det', 'occ')))
     if settings[0]['val']['frames'] != settings[1]['val']['frames']:
         raise ValueError('Different validation splits')
     counts = [settings[0][s]['frames'] for s in ('train', 'val')]
-    report = snapshot_data(root, args.data, settings, histories)
+    report = snapshot_data(root, args.data, settings, histories, args.rescore)
+    root = args.output or root
+    root.mkdir(parents=True, exist_ok=True)
     curves(root, histories, counts)
+    write_json(root / 'epoch_metrics.json', {t: [dict(epoch=row['epoch'], **row['metrics'])
+                                               for row in rows]
+                                             for t, rows in zip(('det', 'occ'), histories)})
     summary = {t: dict(best=best(h), last=h[-1]) for t, h in zip(('det', 'occ'), histories)}
     write_json(root / 'summary.json', summary)
     payload = json.dumps(report, allow_nan=False, ensure_ascii=False, separators=(',', ':'))

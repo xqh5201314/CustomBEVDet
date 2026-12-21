@@ -57,7 +57,10 @@ def test_saved_snapshots_preserve_frame_and_height(tmp_path):
     histories = [[dict(epoch=1, metrics=m)] for m in (m1, m2)]
     for history in histories:
         history[0]['val'] = {'loss': 1.}
-    result = snapshot_data(tmp_path, tmp_path, settings, histories)
+    del histories[0][0]['metrics']['mAP']
+    result = snapshot_data(tmp_path, tmp_path, settings, histories, rescore=True)
+    assert np.isclose(result['det'][0]['mAP'], 1.)
+    assert result['det'][0]['NDS'] is None
     assert result['frames'][0]['det'][0][0][-1] == 1
     stream = zlib.decompress(base64.b64decode(result['volume']))
     bits = np.unpackbits(np.frombuffer(stream, np.uint8)).reshape(3, 1, 2, 3, 16)

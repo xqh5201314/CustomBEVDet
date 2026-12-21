@@ -165,6 +165,11 @@
       el('fp-key').hidden=!!mode
       el('total').textContent='全验证集　'+(mode?'占用 IoU '+percent(summary.occupied_iou)+'　已观测 '+summary.observed.toLocaleString('zh-CN')+' 个体素':
         '精确率 '+percent(summary.precision)+'　召回率 '+percent(summary.recall)+'　命中 '+summary.matches+' / '+summary.gt)
+      if(!mode && Number.isFinite(summary.mAP)){
+        const key=Number.isFinite(summary.NDS)?'NDS':'NDS_custom'
+        el('total').textContent+='　mAP '+summary.mAP.toPrecision(5)
+        if(Number.isFinite(summary[key])) el('total').textContent+='　'+key+' '+summary[key].toPrecision(5)
+      }
       const projection=volume && Number(z.value)>=0 ? '雷达系高度切片' : '全部高度投影'
       el('note').textContent='雷达系 · 每圈 10 m · '+(mode?projection+'，灰色为空闲，未观测区域留白。IoU 始终按完整三维观测区统计。':
         '置信度 > '+data.score+'，同类中心距离 ≤ 2 m。灰色为激光回波投影。')
