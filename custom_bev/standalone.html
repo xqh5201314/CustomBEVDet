@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BEV 检测与二值 OCC 训练结果</title>
+<style>
+:root{color-scheme:light;--background:#fff;--foreground:#142e44;--viz-series-1:#2460bd;--orange:#c65318;--green:#007a60;--border:#cbd7e0;--muted:#51657a;--accent:#dfebff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--background:#151b25;--foreground:#e0e9ef;--viz-series-1:#83b8ff;--orange:#ffa577;--green:#45dfab;--border:#384d62;--muted:#b1c3d6;--accent:#183860}}
+body{background:var(--background);color:var(--foreground);max-width:1050px;margin:0 auto;padding:clamp(14px,4vw,46px);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3{margin:0;font-weight:600}h1{font-size:clamp(22px,4vw,34px)}h2{font-size:21px}h3{font-size:16px}
+.viz-controls,.viz-row,.form-label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.btn,.form-select{font:inherit;cursor:pointer;padding:7px 13px;min-height:42px;color:inherit;background:none;border:1px solid var(--border);border-radius:9px;max-width:100%}
+.btn[aria-pressed=true]{font-weight:600;background:var(--accent);border-color:var(--viz-series-1)}
+.btn:hover,.form-select:hover{border-color:var(--viz-series-1)}.text-muted,p{color:var(--muted)}
+.form-range{width:100%;margin:0;accent-color:var(--viz-series-1);cursor:pointer}.text-small{font-size:14px}
+img{width:100%;display:block;margin-top:14px;border-radius:9px}
+section{border-top:1px solid var(--border);padding-top:20px;margin-top:26px}
+details{margin-top:18px}summary{cursor:pointer;font-weight:600}p{margin:8px 0}
+@media(pointer:coarse){button,select,input{min-height:44px}}
+</style>
+</head>
+<body>
+<main>
+<h1>BEV 检测与二值 OCC 训练结果</h1>
+<p>两个模型分别训练，验证帧相同。拖动轮次可对比同一帧的预测，默认展示各自验证损失最低的一轮。</p>
+<section>
+REVIEW_FRAGMENT
+</section>
+<section>
+<h2>训练与验证曲线</h2>
+<img src="training.png" alt="检测与二值 OCC 逐轮损失、精确率、召回率和占用 IoU">
+</section>
+<section>
+<h2>验证损失最低的权重</h2>
+<p>以下为单独加载权重后的首帧推理。检测预览只叠加置信度最高的十个预测框，绿色为真值，橙色为预测。</p>
+<img src="det/eval.jpg" alt="六路相机标注和检测结果，附带雷达点云鸟瞰图">
+<p>OCC 图仅显示有激光观测的区域。左图为回波监督，右图为相机预测，灰蓝色为空闲，暗色为未观测。</p>
+<img src="occ/eval.png" alt="二值占用标签和相机预测">
+</section>
+</main>
+</body>
+</html>

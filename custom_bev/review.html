@@ -1,0 +1,207 @@
+<div id="bev-study">
+  <style>
+    #bev-study{display:grid;gap:14px;container-type:inline-size}
+    #bev-study .maps{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    #bev-study .maps>div{min-width:0;display:grid;gap:6px;align-content:start}
+    #bev-study canvas{width:100%;aspect-ratio:1;display:block}
+    #bev-study .line{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center}
+    #bev-study .rail{display:grid;gap:6px;min-width:0}
+    #bev-study .marker{font-weight:600}
+    #bev-study .marker.gt{color:var(--viz-series-1)}
+    #bev-study .marker.hit{color:var(--green)}
+    #bev-study .marker.fp{color:var(--orange)}
+    @container (max-width:455px){#bev-study .maps{grid-template-columns:1fr}}
+  </style>
+  <h2>同一验证帧的标注与预测</h2>
+  <div class="line">
+    <div class="viz-controls" role="group" aria-label="模型">
+      <button id="study-det" type="button" class="btn" aria-pressed="true">BEV 检测</button>
+      <button id="study-occ" type="button" class="btn" aria-pressed="false">二值 OCC</button>
+    </div>
+    <label class="form-label">验证帧
+      <select id="study-frame" class="form-select"></select>
+    </label>
+  </div>
+  <div class="rail">
+    <div class="line">
+      <label for="study-step" class="tabular-nums" id="study-epoch"></label>
+      <button id="study-best" type="button" class="btn btn-ghost">最低验证损失</button>
+    </div>
+    <input type="range" id="study-step" class="form-range" min="1" max="1" value="1" step="1">
+  </div>
+  <div class="line">
+    <div id="study-total" class="tabular-nums" aria-live="polite"></div>
+    <div id="study-slice" hidden>
+      <label class="form-label">高度
+        <select id="study-z" class="form-select"><option value="-1">全部高度投影</option></select>
+      </label>
+    </div>
+  </div>
+  <div class="maps">
+    <div>
+      <h3 id="study-truth"></h3>
+      <canvas id="study-ref" width="720" height="720" role="img" aria-labelledby="study-truth"></canvas>
+    </div>
+    <div>
+      <h3 id="study-pred"></h3>
+      <canvas id="study-out" width="720" height="720" role="img" aria-labelledby="study-pred"></canvas>
+    </div>
+  </div>
+  <div>
+    <div class="viz-row text-small">
+      <span><span class="marker gt">□</span> <span id="study-gt-key"></span></span>
+      <span><span class="marker hit">●</span> <span id="study-ok-key"></span></span>
+      <span id="study-fp-key"><span class="marker fp">◇</span> 误检</span>
+    </div>
+    <div id="study-note" class="text-small text-muted"></div>
+  </div>
+  <script type="application/json" id="study-data">REPORT_DATA</script>
+  <script>
+  (function () {
+    const root=document.getElementById('bev-study')
+    const el=id=>root.querySelector('#study-'+id)
+    const data=JSON.parse(el('data').textContent)
+    const frame=el('frame'), range=el('step')
+    const [rows,cols]=data.size, [x0,y0,,x1,y1]=data.bounds
+    const epochs=[...data.best]
+    let mode=0, volume=null
+    const z=el('z'), dz=(data.bounds[5]-data.bounds[2])/data.nz
+    for(let i=data.nz-1;i>=0;i--){
+      const lo=data.bounds[2]+i*dz
+      z.add(new Option(lo.toFixed(2)+' 至 '+(lo+dz).toFixed(2)+' m',i))
+    }
+    const percent=x=>x==null?'无预测':(100*x).toFixed(2)+'%'
+    const bits=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+    const test=(a,i)=>a[i>>3] & (128>>(i&7))
+    data.frames.forEach((f,i)=>{
+      frame.add(new Option((i+1)+' / '+data.frames.length+'　'+f.scene,i))
+    })
+    function layer(field) {
+      const bytes=rows*Math.ceil(cols/8)
+      const offset=((field*data.frames.length+Number(frame.value))*data.nz+Number(z.value))*bytes
+      return volume.subarray(offset,offset+bytes)
+    }
+    // Resolve theme functions like light-dark() to computed sRGB for Canvas.
+    const probe=document.createElement('span')
+    probe.hidden=true
+    root.append(probe)
+    function ink(key){
+      probe.style.color='var(--'+key+')'
+      return getComputedStyle(probe).color
+    }
+    function draw(id,f,epoch,truth) {
+      const canvas=el(id), c=canvas.getContext('2d'), size=canvas.width
+      const target=ink('viz-series-1'), hit=ink('green'), error=ink('orange')
+      const fg=ink('foreground'), bg=ink('background')
+      const sc=(size-36)/Math.max(x1-x0,y1-y0)
+      const px=x=>size/2+(x-(x0+x1)/2)*sc
+      const py=y=>size/2-(y-(y0+y1)/2)*sc
+      c.fillStyle=bg
+      c.fillRect(0,0,size,size)
+      c.fillStyle=fg
+      c.globalAlpha=.042
+      c.fillRect(0,0,size,size)
+      c.globalAlpha=1
+      const slice=mode && volume && Number(z.value)>=0
+      const known=slice?layer(0):bits(f.known), surface=slice?layer(1):bits(f.surface)
+      const cells=truth||!mode?surface:(slice?layer(epoch+2):bits(f.occ[epoch][0]))
+      const dx=(x1-x0)*sc/cols, dy=(y1-y0)*sc/rows
+      for(let i=0;i<rows*cols;i++){
+        const j=slice ? Math.floor(i/cols)*Math.ceil(cols/8)*8 + (i%cols) : i
+        if(!test(known,j)) continue
+        c.fillStyle=mode&&test(cells,j)?(truth?target:hit):fg
+        c.globalAlpha=mode ? (test(cells,j) ? .94 : .16) : (test(surface,j) ? .20 : .035)
+        c.fillRect(px(x0)+(i%cols)*dx,py(y0)-(1+Math.floor(i/cols))*dy,dx+.25,dy+.25)
+      }
+      c.globalAlpha=.24
+      c.strokeStyle=fg
+      c.lineWidth=1.3
+      for(let r=10;r<Math.max(Math.abs(x1),Math.abs(y1),Math.abs(x0),Math.abs(y0));r+=10){
+        c.beginPath(); c.arc(px(0),py(0),r*sc,0,Math.PI*2); c.stroke()
+      }
+      c.globalAlpha=1
+      if(!mode){
+        const boxes=truth?f.gt:f.det[epoch]
+        for(const [x,y,l,w,a,matched] of boxes.slice().sort((a,b)=>a[5]-b[5])){
+          c.save()
+          c.translate(px(x),py(y)); c.rotate(-a)
+          c.lineWidth=matched?4:2.5
+          c.strokeStyle=c.fillStyle=truth?target:matched?hit:error
+          if(a===null){
+            c.beginPath(); c.arc(0,0,4,0,Math.PI*2); c.fill()
+          }else{
+            c.globalAlpha=.13; c.fillRect(-l*sc/2,-w*sc/2,l*sc,w*sc)
+            c.globalAlpha=.96; c.strokeRect(-l*sc/2,-w*sc/2,l*sc,w*sc)
+            c.beginPath(); c.moveTo(0,0); c.lineTo(l*sc/2,0); c.stroke()
+          }
+          if(matched){
+            c.beginPath(); c.arc(0,0,17,0,Math.PI*2); c.stroke()
+          }
+          c.restore()
+        }
+      }
+      c.fillStyle=fg; c.strokeStyle=fg; c.lineWidth=2.5
+      c.beginPath(); c.moveTo(px(0)-8,py(0)); c.lineTo(px(0)+8,py(0))
+      c.moveTo(px(0),py(0)-8); c.lineTo(px(0),py(0)+8); c.stroke()
+      c.font='24px system-ui,sans-serif'
+      c.fillText('+Y ↑',20,36); c.fillText('+X →',size-90,size-20)
+    }
+    function update(){
+      const f=data.frames[+frame.value], e=epochs[mode]-1
+      const list=mode?data.occ:data.det, summary=list[e]
+      range.max=list.length; range.value=e+1
+      el('slice').hidden=!mode || !volume
+      el('occ').setAttribute('aria-pressed',String(!!mode))
+      el('det').setAttribute('aria-pressed',String(!mode))
+      el('epoch').textContent='第 '+(e+1)+' / '+list.length+' 轮'
+      el('best').textContent='验证损失最低 · 第 '+data.best[mode]+' 轮'
+      el('best').setAttribute('aria-pressed',String(e+1===data.best[mode]))
+      const n=f.det[Math.min(e,f.det.length-1)]
+      const pair=f.occ[Math.min(e,f.occ.length-1)]
+      el('truth').textContent=mode?'激光回波监督':'标注 · '+f.gt.length+' 个目标'
+      el('pred').textContent=mode?'预测 · 本帧 IoU '+percent(pair[1]/pair[2]):'预测 '+n.length+' 个 · 命中 '+n.filter(b=>b[5]).length+' 个'
+      el('gt-key').textContent=mode?'回波占用':'真值框'
+      el('ok-key').textContent=mode?'预测占用':'同类命中（圆圈）'
+      el('fp-key').hidden=!!mode
+      el('total').textContent='全验证集　'+(mode?'占用 IoU '+percent(summary.occupied_iou)+'　已观测 '+summary.observed.toLocaleString('zh-CN')+' 个体素':
+        '精确率 '+percent(summary.precision)+'　召回率 '+percent(summary.recall)+'　命中 '+summary.matches+' / '+summary.gt)
+      const projection=volume && Number(z.value)>=0 ? '雷达系高度切片' : '全部高度投影'
+      el('note').textContent='雷达系 · 每圈 10 m · '+(mode?projection+'，灰色为空闲，未观测区域留白。IoU 始终按完整三维观测区统计。':
+        '置信度 > '+data.score+'，同类中心距离 ≤ 2 m。灰色为激光回波投影。')
+      draw('ref',f,e,true); draw('out',f,e,false)
+    }
+    function change(){
+      update()
+      if(window.openai && window.openai.setWidgetState){
+        window.openai.setWidgetState({modelContent:{task:mode?'occ':'det',frame:+frame.value+1,epoch:epochs[mode]},
+          privateContent:{mode:mode,index:+frame.value,epochs:epochs.slice(),height:+z.value}}).catch(()=>{})
+      }
+    }
+    function restore(value){
+      const s=value && value.privateContent
+      if(s && [0,1].includes(s.mode) && Number.isInteger(s.index) && data.frames[s.index] &&
+         Array.isArray(s.epochs) && s.epochs.length===2 && s.epochs.every((v,i)=>Number.isInteger(v)&&v>=1&&v<=[data.det,data.occ][i].length)){
+        mode=s.mode; frame.value=s.index; epochs.splice(0,2,...s.epochs)
+        z.value=Number.isInteger(s.height) && s.height>=0 && s.height<data.nz ? s.height : -1
+      }
+      update()
+    }
+    el('det').onclick=()=>{mode=0; change()}
+    el('occ').onclick=()=>{mode=1; change()}
+    frame.onchange=change
+    z.onchange=change
+    range.oninput=()=>{epochs[mode]=+range.value; change()}
+    el('best').onclick=()=>{epochs[mode]=data.best[mode]; change()}
+    window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState))
+    restore(window.openai?.widgetState)
+    if(typeof DecompressionStream!=='undefined'){
+      const stream=new Blob([bits(data.volume)]).stream().pipeThrough(new DecompressionStream('deflate'))
+      new Response(stream).arrayBuffer().then(buffer=>{
+        volume=new Uint8Array(buffer)
+        update()
+      }).catch(()=>{volume=null})
+    }
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',update)
+  })()
+  </script>
+</div>

@@ -1,0 +1,18 @@
+# Observed core packages in the WSL2 vad environment (Python 3.7.12).
+# For version comparison. torch+cu111, mmcv-full, and the built local
+# MMDetection3D extensions require compatible wheels/builds, see README.
+torch==1.9.1+cu111
+torchvision==0.10.1+cu111
+mmcv-full==1.4.0
+mmdet==2.14.0
+mmsegmentation==0.14.1
+mmdet3d==0.17.1
+numpy==1.19.5
+scipy==1.7.3
+numba==0.48.0
+llvmlite==0.31.0
+nuscenes-devkit==1.1.9
+pyquaternion==0.9.9
+opencv-python==4.12.0.88
+Pillow==9.5.0
+pytest==7.4.4

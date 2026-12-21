@@ -1,0 +1,200 @@
+"""Build training curves and a linked frame/epoch review from --record-val runs."""
+import argparse
+import base64
+import json
+import zlib
+from collections import Counter
+from pathlib import Path
+
+import matplotlib
+matplotlib.use('Agg')
+from matplotlib import font_manager, pyplot as plt
+from matplotlib.ticker import MaxNLocator, PercentFormatter
+import numpy as np
+
+from .dataset import LidarFrameDataset
+from .evaluate import match
+from .geometry import read_box, read_json, write_json
+
+
+def read_run(root, task):
+    directory = root / task
+    settings = read_json(directory / 'settings.json')
+    history = read_json(directory / 'history.json')
+    if not history or any('metrics' not in r for r in history):
+        raise ValueError(f'{task}: provide a complete run with --record-val enabled')
+    if [r['epoch'] for r in history] != list(range(1, len(history) + 1)):
+        raise ValueError(f'{task}: history must start at epoch 1 and have no gaps')
+    if len(history) != settings['config']['epochs']:
+        raise ValueError(f'{task}: training is still in progress')
+    return settings, history
+
+
+def best(rows):
+    return min(rows, key=lambda r: r['val']['loss'])
+
+
+def font_setup():
+    # WSL can use the installed Windows fonts without copying system files.
+    for name in ('msyh', 'msyhbd'):
+        path = Path('/mnt/c/Windows/Fonts') / (name + '.ttc')
+        if path.exists():
+            font_manager.fontManager.addfont(str(path))
+    plt.rcParams.update({'font.family': ['Microsoft YaHei', 'Noto Sans CJK SC', 'DejaVu Sans'],
+                         'axes.unicode_minus': False, 'font.size': 11,
+                         'text.color': '#152D42', 'axes.labelcolor': '#52677B',
+                         'xtick.color': '#52677B', 'ytick.color': '#52677B'})
+
+
+def curves(root, histories, count):
+    font_setup()
+    fig, axes = plt.subplots(2, 2, figsize=(14, 8.4))
+    fig.subplots_adjust(left=.064, right=.969, top=.816, bottom=.135, hspace=.59, wspace=.21)
+    fig.text(.044, .927, 'BEV 检测与二值占用的训练表现', size=21, weight='bold')
+    fig.text(.045, .875, f'按场景划分    /    {count[0]} 帧训练    {count[1]} 帧验证'
+             '      ·      竖虚线标出验证损失最低的轮次', color='#52677B', size=12)
+    blue, amber, teal, purple = '#2768C9', '#D46925', '#008874', '#8950B6'
+    for col, (title, rows) in enumerate(zip(('BEV 检测', '二值 OCC'), histories)):
+        xp = [r['epoch'] for r in rows]
+        chosen = best(rows)
+        epoch = chosen['epoch']
+        ticks = sorted(set([1, xp[-1]] + list(range(2, xp[-1], max(1, len(xp) // 7)))))
+        for ax in axes[:, col]:
+            ax.spines[['top', 'right', 'left']].set_visible(False)
+            ax.spines['bottom'].set_color('#CAD5E0')
+            ax.set_axisbelow(True)
+            ax.grid(axis='y', color='#E3EAF1')
+            ax.tick_params(length=0, pad=7, labelsize=10)
+            ax.set_xticks(ticks)
+            ax.set_xlim(.7, xp[-1] + .3)
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
+            ax.axvline(epoch, ls=(0, (3, 3)), lw=1.3, c='#8292A4')
+        top, bottom = axes[:, col]
+        for key, label, color in [('train', '训练', blue), ('val', '验证', amber)]:
+            top.plot(xp, [r[key]['loss'] for r in rows], 'o-', color=color, label=label, lw=2.2, ms=4.3)
+        val = chosen['val']['loss']
+        top.scatter(epoch, val, color=amber, edgecolor='white', s=90, zorder=4, linewidths=1.5)
+        top.set_title(f'{title}   /   损失', loc='left', pad=13, size=14, weight='bold')
+        top.set_title(f'最低验证损失  {val:.3f}    第 {epoch} 轮', loc='right', pad=13, size=11, color=amber)
+        top.margins(y=.14)
+        top.legend(loc='upper right', frameon=True, framealpha=1, edgecolor='none',
+                   ncol=2, fontsize=10)
+        measures = ([('precision', '精确率', purple), ('recall', '召回率', teal)] if col == 0
+                    else [('occupied_iou', '占用 IoU', teal)])
+        for key, label, color in measures:
+            yy = [r['metrics'][key] for r in rows]
+            bottom.plot(xp, yy, 'o-', color=color, lw=2.2, ms=4.3, label=label)
+            if yy[epoch - 1] is not None:
+                bottom.scatter(epoch, yy[epoch - 1], color=color, s=78, edgecolor='white', zorder=4)
+        bottom.set_ylim(bottom=0, top=max(.01, bottom.get_ylim()[1] * 1.20))
+        bottom.yaxis.set_major_formatter(PercentFormatter(1, decimals=1))
+        bottom.set_title('验证集   /   ' + ('同类目标中心匹配' if not col else '已观测体素占用'),
+                         loc='left', pad=12, size=14, weight='bold')
+        bottom.legend(loc='upper right', ncol=2, frameon=False, fontsize=10)
+        bottom.set_xlabel('训练轮次', labelpad=4)
+    fig.text(.044, .027, '检测按同类目标的 XY 中心距离 ≤ 2 m 一对一匹配。'
+             'OCC 按三维体素统计，阈值 0.5，忽略未观测区域。', size=10, color='#52677B')
+    fig.savefig(str(root / 'training.png'), dpi=145, facecolor='white')
+    plt.close(fig)
+
+
+def xy_boxes(boxes, hits=()):
+    # Only the drawing is rounded. Match first using full precision.
+    return [[round(float(row[i]), 2) if np.isfinite(row[i]) else None
+             for i in (0, 1, 3, 4, 6)] + [int(j in hits)] for j, row in enumerate(boxes)]
+
+
+def pack(mask):
+    return base64.b64encode(np.packbits(mask).tobytes()).decode('ascii')
+
+
+def snapshot_data(root, data, settings, histories):
+    det_cfg, occ_cfg = [s['config'] for s in settings]
+    for key in ('pc_range', 'bev_step'):
+        if det_cfg[key] != occ_cfg[key]:
+            raise ValueError(f'Both experiments must share {key}')
+    ds = LidarFrameDataset(data, 'val', det_cfg['classes'], det_cfg['input_size'],
+                           det_cfg['pc_range'], single_class=det_cfg['single_class'],
+                           cameras=settings[0]['cameras'], max_objs=det_cfg['max_objs'])
+    frames = []
+    for frame, _, gt, _ in ds.records:
+        frames.append(dict(stamp=str(frame['timestamp']), scene=frame.get('scene', ''),
+                           gt=xy_boxes(gt), det=[], occ=[]))
+    if not frames:
+        raise ValueError('No validation frames')
+    for row in histories[0]:
+        epoch = row['epoch']
+        pred = read_json(root / 'det' / 'epochs' / f'{epoch:03d}.json')
+        if len(pred) != len(frames):
+            raise ValueError(f'Incomplete detection epoch {epoch}')
+        totals = Counter()
+        for item, record, prediction in zip(frames, ds.records, pred):
+            frame, _, gt, labels = record
+            if (item['stamp'] != str(prediction['timestamp']) or
+                    frame.get('scene') != prediction.get('scene')):
+                raise ValueError('Detection frames are out of order')
+            objs = prediction['objects']
+            boxes = np.array([read_box(o) for o in objs], np.float32).reshape(-1, 9)
+            scores = np.array([o['score'] for o in objs], np.float32)
+            classes = np.array([ds.CLASSES.index(o['category']) for o in objs])
+            pairs = []
+            totals.update(match(gt, labels, boxes, classes, scores, pairs=pairs))
+            item['det'].append(xy_boxes(boxes, set(p[0] for p in pairs)))
+        if any(totals[k] != row['metrics'][k] for k in ('gt', 'predicted', 'matches')):
+            raise ValueError(f'Detection statistics differ at epoch {epoch}')
+    volume = bytearray()
+    for row in histories[1]:
+        epoch = row['epoch']
+        with np.load(str(root / 'occ' / 'epochs' / f'{epoch:03d}.npz')) as a:
+            target, pred = a['target'], a['pred']
+            if list(map(str, a['timestamp'])) != [f['stamp'] for f in frames]:
+                raise ValueError('OCC frames are out of order')
+        if target.shape != pred.shape or not np.array_equal(target == 255, pred == 255):
+            raise ValueError('Mismatched occupancy supervision and prediction masks')
+        # Bitplanes in [field, frame, z, y, x] order: observed, ground truth,
+        # then one prediction field for each epoch. Pack a layer at a time.
+        if epoch == 1:
+            volume.extend(np.packbits(target != 255, axis=-1).tobytes())
+            volume.extend(np.packbits(target == 1, axis=-1).tobytes())
+        volume.extend(np.packbits(pred == 1, axis=-1).tobytes())
+        tp = ((target == 1) & (pred == 1)).sum(axis=(1, 2, 3))
+        union = ((target == 1) | (pred == 1)).sum(axis=(1, 2, 3))
+        if not np.isclose(tp.sum() / max(1, union.sum()), row['metrics']['occupied_iou']):
+            raise ValueError(f'OCC statistics differ at epoch {epoch}')
+        for i, item in enumerate(frames):
+            gt_map = pack((target[i] == 1).any(0))
+            observed = pack((target[i] != 255).any(0))
+            if item.setdefault('surface', gt_map) != gt_map or item.setdefault('known', observed) != observed:
+                raise ValueError('LiDAR supervision changed between epochs')
+            item['occ'].append([pack((pred[i] == 1).any(0)), int(tp[i]), int(union[i])])
+    return dict(frames=frames, size=list(pred.shape[-2:]), bounds=det_cfg['pc_range'],
+                nz=pred.shape[1], volume=base64.b64encode(zlib.compress(volume, 9)).decode('ascii'),
+                det=[r['metrics'] for r in histories[0]], occ=[r['metrics'] for r in histories[1]],
+                best=[best(h)['epoch'] for h in histories], score=det_cfg['score_threshold'])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--root', type=Path, default=Path('work_dirs/study'))
+    p.add_argument('--data', type=Path, default=Path('data/mini'))
+    args = p.parse_args()
+    root = args.root
+    settings, histories = zip(*(read_run(root, t) for t in ('det', 'occ')))
+    if settings[0]['val']['frames'] != settings[1]['val']['frames']:
+        raise ValueError('Different validation splits')
+    counts = [settings[0][s]['frames'] for s in ('train', 'val')]
+    report = snapshot_data(root, args.data, settings, histories)
+    curves(root, histories, counts)
+    summary = {t: dict(best=best(h), last=h[-1]) for t, h in zip(('det', 'occ'), histories)}
+    write_json(root / 'summary.json', summary)
+    payload = json.dumps(report, allow_nan=False, ensure_ascii=False, separators=(',', ':'))
+    template = Path(__file__).with_name('review.html').read_text(encoding='utf8')
+    html = template.replace('REPORT_DATA', payload.replace('<', r'\u003c'))
+    (root / 'bev-occ-review.html').write_text(html, encoding='utf8')
+    shell = Path(__file__).with_name('standalone.html').read_text(encoding='utf8')
+    (root / 'index.html').write_text(shell.replace('REVIEW_FRAGMENT', html), encoding='utf8')
+    print('Training curves, snapshots and validation summary:', root)
+
+
+if __name__ == '__main__':
+    main()
