@@ -9,7 +9,7 @@ export OPENBLAS_NUM_THREADS=1
 export MPLCONFIGDIR="${MPLCONFIGDIR:-$PWD/.cache/matplotlib}"
 mkdir -p "$MPLCONFIGDIR"
 case "${1:-help}" in
-  quantize|audit-layers|search-mixed) exec bash tools/custom_bev/run.sh "$@" ;;
+  quantize|audit-layers|search-mixed|verify-release) exec bash tools/custom_bev/run.sh "$@" ;;
   package) shift; exec "$PYTHON_BIN" -m tools.custom_bev.quantization.package "$@" ;;
   demo)
     if [[ $# != 1 ]]; then echo 'Use check/train/eval for custom options.' >&2; exit 2; fi
@@ -25,5 +25,5 @@ case "${1:-help}" in
   audit-occ) shift; exec "$PYTHON_BIN" -u -m tools.custom_bev.audit_semantic "$@" ;;
   check|train|eval|predict) exec "$PYTHON_BIN" -u -m custom_bev.main "$@" ;;
   test) shift; exec "$PYTHON_BIN" -m pytest -q tests "$@" ;;
-  *) echo "Usage: bash run.sh {demo|export|prepare-occ|audit-occ|check|train|eval|predict|score|report|test|quantize|audit-layers|search-mixed|package} [--help]" ;;
+  *) echo "Usage: bash run.sh {demo|export|prepare-occ|audit-occ|check|train|eval|predict|score|report|test|quantize|audit-layers|search-mixed|verify-release|package} [--help]" ;;
 esac

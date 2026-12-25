@@ -117,7 +117,7 @@ def check_gt(result, task, min_retention):
         a, b = base.get(key), candidate.get(key)
         if a is None and b is None:
             continue
-        if a is None or b is None or not all(math.isfinite(v) and 0 <= v <= 1 for v in (a, b)):
+        if a is None or b is None or not all(math.isfinite(v) and -1e-12 <= v <= 1 + 1e-12 for v in (a, b)):
             errors.append('Undefined GT comparison: ' + key)
             continue
         valid += 1

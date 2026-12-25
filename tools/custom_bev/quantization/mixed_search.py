@@ -13,6 +13,7 @@ from .layer_audit import conv_types, production
 from .mixed_policy import check_gt, check_precision, policies, ranking, choose
 from .report import evaluate
 from .mixed_report import finish
+from .evidence import bind_score, source_inputs, verify_score
 
 METHODS = ('int8_minmax', 'int8_entropy', 'int8_qdq')
 
@@ -50,6 +51,7 @@ def arguments():
     p.add_argument(
         '--resume', action='store_true', help='Recheck completed trials of the same search'
     )
+    p.add_argument('--diagnostic', action='store_true', help='Export the winning val plan as a review-only ZIP')
     a = p.parse_args()
     if (
         min(a.steps) < 0
@@ -148,8 +150,11 @@ def prepare(a):
             code = '{}_{:03d}'.format(mode, len(item['fallback']))
             cases.append(dict(id=code, mode=mode, policy=item))
             print(code, 'INT8 candidates', len(item['quantize']), 'fallback', item['fallback'][:3])
+    evaluation = dict(split='val', labels=True, warmup=a.warmup, repeats=a.repeats, lidar_dim=a.lidar_dim)
     return dict(
         source=record,
+        evaluation=evaluation,
+        sources=source_inputs(a, cfg, evaluation),
         audit_sha256=digest(a.audit / 'audit.json'),
         thresholds=dict(
             max_drop=a.max_drop, min_retention=a.min_retention, min_agreement=a.min_agreement
@@ -253,6 +258,9 @@ def trial(a, root, plan, case, dest):
         onnx=manifest['onnx'],
         engine_bytes=(model / 'model.engine').stat().st_size,
     )
+    performance = {'pth': {'device': plan['device']}, mode: dict(stats(times), times_ms=times)}
+    bind_score(dest, mode, result, plan['source']['config'], plan['evaluation'],
+               plan['thresholds'], plan['sources'], performance)
     save(dest / mode / task / 'alignment.json', result)
     save(dest / 'precision.json', actual)
     save(dest / 'status.json', dict(status=result['status']))
@@ -262,7 +270,9 @@ def trial(a, root, plan, case, dest):
             task=task,
             status=result['status'],
             inputs=plan['source']['config'],
-            performance={'pth': {'device': plan['device']}, mode: stats(times)},
+            performance=performance,
+            evaluation=plan['evaluation'],
+            limits=plan['thresholds'],
             results={mode: result},
         ),
     )
@@ -292,7 +302,13 @@ def run_case(a, root, plan, base, case, rows):
         model = dest / case['mode'] / a.task
         row = load(dest / 'trial.json')
         verify_files(dest, load(model / 'manifest.json')['sha256'])
-        alignment = load(model / 'alignment.json')
+        report = load(dest / 'comparison.json')
+        alignment = verify_score(dest, case['mode'], report, plan['sources'])
+        if (report['inputs'] != plan['source']['config'] or report['limits'] != plan['thresholds']
+                or report['evaluation'] != plan['evaluation']
+                or report['performance'][case['mode']]['times_ms'] != row['times_ms']
+                or alignment['engine_minus_pth'] != row['delta']):
+            raise ValueError('Resume evaluation mismatch for ' + case['id'])
         weights = load(dest / 'precision.json')
         names = set(case['policy']['quantize']) | set(case['policy']['protect'])
         if (
@@ -485,6 +501,8 @@ def main():
             run_case(a, root, plan, base, case, rows)
         refine_search(a, root, plan, base, rows)
         latency = retime(a, root, plan, base, rows)
+        if source_inputs(a, plan['source']['config'], plan['evaluation']) != plan['sources']:
+            raise ValueError('Dataset or checkpoint changed during search')
         finish(a, plan, base, rows, latency)
 
 

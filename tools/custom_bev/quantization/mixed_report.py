@@ -37,21 +37,24 @@ def pool_identical(rows):
 def publish(a, plan, winner):
     folder = a.output / 'trials' / winner['id']
     mode = winner['mode']
-    deploy = package(folder, mode)
-    dest = a.output / 'deploy'
-    dest.mkdir(exist_ok=True)
-    path = dest / deploy.name
-    deploy.replace(path)
     if digest(folder / mode / a.task / 'model.engine') != winner['sha256']:
-        raise ValueError('Release plan changed')
+        raise ValueError('Candidate engine changed')
+    path = None
+    if a.diagnostic:
+        deploy = package(folder, mode, diagnostic=True)
+        dest = a.output / 'diagnostics'
+        dest.mkdir(exist_ok=True)
+        path = dest / deploy.name
+        deploy.replace(path)
     return dict(
+        release_status='not_evaluated',
         id=winner['id'],
         mode=mode,
         engine=str((folder / mode / a.task / 'model.engine').relative_to(a.output)),
         policy=str((folder / 'policy.json').relative_to(a.output)),
-        package=str(path.relative_to(a.output)),
+        package=str(path.relative_to(a.output)) if path else None,
         engine_sha256=winner['sha256'],
-        package_sha256=digest(path),
+        package_sha256=digest(path) if path else None,
         timing_sources=winner.get('timing_sources', [winner['id']]),
         objective=plan['objective'],
         latency=winner['latency'],
@@ -115,6 +118,7 @@ def finish(a, plan, base, rows, latency):
     summary = dict(
         task=a.task,
         status=status,
+        release_status='not_evaluated',
         device=plan['device'],
         objective=a.objective,
         frames=len(plan['validation']),
@@ -136,7 +140,7 @@ def finish(a, plan, base, rows, latency):
     write_report(a.output, summary)
     if best:
         save(a.output / 'best.json', best)
-    save(a.output / 'status.json', dict(status=status, winner=summary['winner']))
+    save(a.output / 'status.json', dict(status=status, winner=summary['winner'], release_status='not_evaluated'))
     print(status, summary['winner'], a.output / 'index.html')
     if winner is None:
         raise SystemExit('No eligible INT8 plan. See summary.csv')

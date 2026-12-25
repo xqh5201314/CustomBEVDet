@@ -25,7 +25,7 @@ svg circle:hover,svg circle:focus{stroke:var(--ink);stroke-width:3}.key{display:
 <div class="deck" id="cards"></div>
 <p id="links"></p>
 <section>
-<h2>发布模型与验证集标注</h2>
+<h2>候选模型与验证集标注</h2>
 <div class="wrap" id="baseline"></div>
 <p class="small" id="bounds"></p>
 </section>
@@ -79,7 +79,8 @@ if(best){
  card('与 PyTorch 一致率',pct(best.agreement),occ?'仅统计有标注体素':'同类框中心距离小于 0.5 m 的匹配 F1');
  const base=d.baselines.fp16||d.baselines.fp32;
  card('相对 '+(d.baselines.fp16?'FP16':'FP32')+' 的速度比',(base.latency[obj]/best.latency[obj]).toFixed(3)+' ×','基线 '+ms(base.latency[obj])+' ms');
- link($('links'),'部署包',d.deployment.package);link($('links'),'选中策略',d.deployment.policy);link($('links'),'选中引擎',d.deployment.engine);
+ if(d.deployment.package) link($('links'),'诊断包（未通过独立发布验收）',d.deployment.package);
+ link($('links'),'选中策略',d.deployment.policy);link($('links'),'选中引擎',d.deployment.engine);
 }
 for(const [name,file] of [['对比表','summary.csv'],['排名','ranking.csv'],['搜索记录','search.json'],['计时记录','timings.json']])link($('links'),name,file);
 const refs=[['PyTorch FP32',...metrics(d.reference),'100%','—','—']];

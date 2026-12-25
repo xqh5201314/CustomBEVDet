@@ -5,9 +5,14 @@ from contextlib import contextmanager
 import torch
 from mmcv import ConfigDict
 from mmcv.cnn import ConvModule
+from mmdet.core.bbox.builder import BBOX_CODERS
 from mmdet.models import DETECTORS, LOSSES
 from mmdet.models.backbones.resnet import BasicBlock
 from mmdet.models.losses import L1Loss
+from mmdet3d.core import circle_nms
+from mmdet3d.core.bbox.coders import CenterPointBBoxCoder
+from mmdet3d.models.builder import HEADS
+from mmdet3d.models.dense_heads import CenterHead
 from mmdet3d.models.detectors import CenterPoint
 from torch import nn
 from torch.nn import functional as F
@@ -20,6 +25,50 @@ class FiniteL1Loss(L1Loss):
         valid = torch.isfinite(target)
         weight = valid.float() if weight is None else weight * valid
         return super().forward(pred, target.masked_fill(~valid, 0.), weight, **kwargs)
+
+
+@BBOX_CODERS.register_module()
+class OrderedCenterPointBBoxCoder(CenterPointBBoxCoder):
+    """Break top-K ties by larger class, then larger row-major cell index."""
+    def _topk(self, scores, K=80):
+        h, w = scores.shape[-2:]
+        # A stable ascending sort reversed gives both keys in descending order.
+        # Apply this before any pruning, including the per-class top-K in MMDet.
+        values, flat = torch.sort(scores.flatten(1), stable=True)
+        values, flat = values[:, -K:].flip(1), flat[:, -K:].flip(1)
+        cells = flat % (h * w)
+        labels = torch.div(flat, h * w, rounding_mode='floor')
+        ys = torch.div(cells, w, rounding_mode='floor')
+        return values, cells, labels, ys.float(), (cells % w).float()
+
+
+@HEADS.register_module()
+class OrderedCenterHead(CenterHead):
+    """Keep the single-task CenterPoint decoder's order throughout circle NMS."""
+    def get_bboxes(self, preds_dicts, img_metas, img=None, rescale=False):
+        if len(preds_dicts) != 1 or self.test_cfg['nms_type'] != 'circle':
+            raise ValueError('Expected one CenterHead task with circle NMS')
+        p = preds_dicts[0][0]
+        # Round just once to FP32 before comparing scores, also in decode.hpp.
+        scores = p['heatmap'].double().sigmoid().float()
+        batch = self.bbox_coder.decode(
+            scores, p['rot'][:, :1], p['rot'][:, 1:2], p['height'],
+            p['dim'].exp() if self.norm_bbox else p['dim'], p['vel'], reg=p['reg'], task_id=0)
+        results = []
+        for pred, meta in zip(batch, img_metas):
+            boxes, scores = pred['bboxes'], pred['scores']
+            # MMDet's circle_nms sorts again. Give it unique ranks for sorting,
+            # retaining the original scores for filtering and output.
+            ranks = torch.arange(len(scores), 0, -1, device=scores.device, dtype=scores.dtype)
+            centers = torch.cat((boxes[:, :2], ranks[:, None]), dim=1)
+            indices = circle_nms(centers.detach().cpu().numpy(), self.test_cfg['min_radius'][0],
+                                 post_max_size=self.test_cfg['post_max_size'])
+            keep = torch.as_tensor(indices, device=scores.device, dtype=torch.long)
+            if self.bbox_coder.score_threshold == 0:  # MMDet skips a zero cutoff.
+                keep = keep[scores[keep] > 0]
+            boxes = meta['box_type_3d'](boxes[keep], self.bbox_coder.code_size, origin=(.5, .5, .5))
+            results.append([boxes, scores[keep], pred['labels'][keep].int()])
+        return results
 
 
 def grid_shape(pc_range, step):
@@ -262,11 +311,11 @@ def detector_config(cfg):
     return ConfigDict(
         type='CustomBEVDet', **shared,
         pts_bbox_head=dict(
-            type='CenterHead', in_channels=cfg.bev_channels,
+            type='OrderedCenterHead', in_channels=cfg.bev_channels,
             tasks=[dict(num_class=len(cfg.classes), class_names=cfg.classes)],
             common_heads=dict(reg=(2, 2), height=(1, 2), dim=(3, 2), rot=(2, 2), vel=(2, 2)),
             share_conv_channel=64, norm_bbox=True,
-            bbox_coder=dict(type='CenterPointBBoxCoder', pc_range=pc[:2],
+            bbox_coder=dict(type='OrderedCenterPointBBoxCoder', pc_range=pc[:2],
                             post_center_range=pc, max_num=min(300, grid[0] * grid[1]),
                             score_threshold=cfg.score_threshold, out_size_factor=1,
                             voxel_size=voxel[:2], code_size=9),

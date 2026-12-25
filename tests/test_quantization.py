@@ -151,10 +151,8 @@ def test_ungated_mixed_precision_never_claims_accuracy_pass():
     assert evaluate(failed, 'occ', 'fp16', None, None)['status'] == 'failed'
 
 
-def test_deployment_bundle_files_and_hashes(tmp_path):
+def test_legacy_scores_without_evidence_cannot_be_packaged(tmp_path):
     import hashlib
-    import json
-    import zipfile
     from tools.custom_bev.quantization.package import package
 
     d = tmp_path / 'fp16' / 'occ'
@@ -164,14 +162,14 @@ def test_deployment_bundle_files_and_hashes(tmp_path):
     (tmp_path / 'libcustom_pool.so').write_bytes(b'plugin')
     (tmp_path / 'private.pth').write_bytes(b'private')
     save(d / 'model.json', dict(cameras=['front'], input_size=[32, 64], layout='BCZYX'))
-    score = dict(status='review')
+    score = dict(status='passed')
     save(d / 'alignment.json', score)
     save(tmp_path / 'status.json', score)
     save(
         tmp_path / 'comparison.json',
         dict(
             task='occ',
-            status='review',
+            status='passed',
             results={'fp16': score},
             inputs=dict(checkpoint_sha256='fake'),
             performance={'pth': dict(device='mock')},
@@ -190,18 +188,6 @@ def test_deployment_bundle_files_and_hashes(tmp_path):
             sha256={'fp16/occ/model.engine': hashlib.sha256(b'engine').hexdigest()},
         ),
     )
-    with zipfile.ZipFile(package(tmp_path, 'fp16')) as z:
-        assert set(z.namelist()) == {
-            'model.engine',
-            'model.json',
-            'libcustom_pool.so',
-            'frustum.f32',
-            'deployment.json',
-            'LICENSE-BEVPoolV2',
-        }
-        info = json.loads(z.read('deployment.json'))
-        assert info['acceptance'] == 'review' and info['input_shape'] == [1, 3, 32, 64]
-        assert all(hashlib.sha256(z.read(k)).hexdigest() == h for k, h in info['sha256'].items())
-    (d / 'model.engine').write_bytes(b'stale engine')
-    with pytest.raises(ValueError, match='changed'):
-        package(tmp_path, 'fp16')
+    for diagnostic in (False, True):
+        with pytest.raises(ValueError, match='verify-release'):
+            package(tmp_path, 'fp16', diagnostic=diagnostic)

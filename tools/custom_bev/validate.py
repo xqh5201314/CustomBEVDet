@@ -25,6 +25,8 @@ BACKENDS = ('pth', 'onnx', 'engine')
 PAIRS = list(combinations(BACKENDS, 2))
 LIMITS = dict(raw=2e-5, score=1e-5, center_m=1e-3, size_m=1e-3, yaw_rad=1e-3, speed_mps=1e-3,
               metric=1e-4)
+# Same FP32 inputs. Allow roundoff in the box transform and nine-digit CSV.
+ENGINE_DECODE_LIMITS = dict(score=1e-7, center_m=1e-5, size_m=1e-5, yaw_rad=1e-5, speed_mps=1e-5)
 INDEX = ('ranks_depth', 'ranks_feat', 'ranks_bev', 'interval_starts', 'interval_lengths')
 
 
@@ -57,22 +59,48 @@ def read_boxes(path):
     return np.array(rows, dtype=np.float64).reshape(-1, 11)
 
 
-def compare_boxes(a, b, supervised):
-    require(a.shape == b.shape, f'Box count differs: {len(a)} vs {len(b)}')
+def box_deltas(a, b, supervised):
+    """Maximum errors for already paired, ordered rows."""
     if not len(a):
         return {}
-    distance = np.linalg.norm(a[:, None, 2:5] - b[None, :, 2:5], axis=2)
-    row, col = linear_sum_assignment(distance + (a[:, None, 0] != b[None, :, 0]) * 1e6)
-    a, b = a[row], b[col]
-    require(np.array_equal(a[:, 0], b[:, 0]), 'Predicted classes differ')
     delta = a - b
-    result = dict(score=np.max(abs(delta[:, 1])), center_m=distance[row, col].max(),
+    result = dict(score=np.max(abs(delta[:, 1])), center_m=np.linalg.norm(delta[:, 2:5], axis=1).max(),
                   size_m=np.max(abs(delta[:, 5:8])))
     if supervised['yaw']:
         result['yaw_rad'] = np.max(abs(wrap(delta[:, 8])))
     if supervised['velocity']:
         result['speed_mps'] = np.linalg.norm(delta[:, 9:], axis=1).max()
     return {k: float(v) for k, v in result.items()}
+
+
+def check_engine_decode(head, raw, actual, supervised, report, frame):
+    """Replay the engine's own tensors. No matching or mixed-precision waiver."""
+    expected = decode_onnx(head, raw)
+    report['frames'] += 1
+    report['boxes'] += len(expected)
+    errors = []
+    if expected.shape != actual.shape:
+        errors.append(f'expected {len(expected)} boxes, got {len(actual)}')
+    else:
+        if not np.array_equal(expected[:, 0], actual[:, 0]):
+            errors.append('class or order differs')
+        stats = report['decoded_max']
+        for k, value in box_deltas(expected, actual, supervised).items():
+            require(np.isfinite(value), f'Frame {frame}: non-finite C++ DET decoder {k}')
+            stats[k] = max(stats.get(k, 0.), value)
+            if value > ENGINE_DECODE_LIMITS[k]:
+                errors.append(f'{k} error {value:.9g} exceeds {ENGINE_DECODE_LIMITS[k]}')
+    if errors:
+        report['passed'] = False
+    return [f'Frame {frame}: C++ DET decoder mismatch: {detail}' for detail in errors]
+
+
+def compare_boxes(a, b, supervised):
+    require(a.shape == b.shape, f'Box count differs: {len(a)} vs {len(b)}')
+    distance = np.linalg.norm(a[:, None, 2:5] - b[None, :, 2:5], axis=2)
+    row, col = linear_sum_assignment(distance + (a[:, None, 0] != b[None, :, 0]) * 1e6)
+    require(np.array_equal(a[row, 0], b[col, 0]), 'Predicted classes differ')
+    return box_deltas(a[row], b[col], supervised)
 
 
 def approximate_boxes(a, b, pair, supervised):
@@ -84,16 +112,7 @@ def approximate_boxes(a, b, pair, supervised):
     r, c = r[ok], c[ok]
     for key, n in [('reference', len(a)), ('candidate', len(b)), ('matched', len(r))]:
         pair[key] = pair.get(key, 0) + n
-    if not len(r):
-        return {}
-    delta = a[r] - b[c]
-    diff = dict(score=np.max(abs(delta[:, 1])), center_m=np.linalg.norm(delta[:, 2:5], axis=1).max(),
-                size_m=np.max(abs(delta[:, 5:8])))
-    if supervised['yaw']:
-        diff['yaw_rad'] = np.max(abs(wrap(delta[:, 8])))
-    if supervised['velocity']:
-        diff['speed_mps'] = np.linalg.norm(delta[:, 9:], axis=1).max()
-    return diff
+    return box_deltas(a[r], b[c], supervised)
 
 
 def validate(args, task, base=None, onnx_path=None, mixed=False):
@@ -102,6 +121,8 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
     onnx_path = path if onnx_path is None else onnx_path
     meta = json.loads((path / 'model.json').read_text())
     head = decoder(args.study / task / args.weights) if task == 'det' else None
+    if task == 'det':
+        engine_decode = dict(passed=True, frames=0, boxes=0, decoded_max={}, limits=ENGINE_DECODE_LIMITS)
     frames = int((base / 'torch/count.txt').read_text())
     require(frames > 0, 'No data')
     pairs = {f'{x}_vs_{y}': dict(max_abs={}, decoded_max={}, differing_voxels=0)
@@ -146,6 +167,8 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
         if task == 'det':
             predictions = dict(pth=ref['boxes'], onnx=decode_onnx(head, raw['onnx']),
                                engine=read_boxes(cpp / 'boxes.csv'))
+            errors.extend(check_engine_decode(head, raw['engine'], predictions['engine'],
+                                              meta['supervised'], engine_decode, i))
             count += len(predictions['pth'])
             for boxes in predictions.values():
                 if not meta['supervised']['yaw']:
@@ -209,6 +232,8 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
             errors.append(f'{key} occupancy labels differ')
     result = dict(passed=not errors, errors=errors, frames=frames, timestamps=ids,
                   epoch=meta['epoch'], pairs=pairs, **{'boxes' if task=='det' else 'voxels': count})
+    if task == 'det':
+        result['engine_decode'] = engine_decode
     if n == 18:
         result.update(occ_mode='semantic', mask=meta['occ_mask'])
     if args.labels:

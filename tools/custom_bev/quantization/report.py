@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from .common import load, save, stats
 from .cli import onnx_dir
+from .evidence import bind_score
 
 
 def evaluate(result, task, mode, max_drop, min_agreement):
@@ -35,13 +36,16 @@ def evaluate(result, task, mode, max_drop, min_agreement):
     return result
 
 
-def analyze(a):
+def analyze(a, sources):
     from tools.custom_bev.validate import LIMITS, validate
 
     out = a.out
     task = a.task
     base = out / 'fp32' / task
     meta = load(base / 'model.json')
+    inputs = load(out / 'run.json')['config']
+    evaluation = load(out / 'evaluation.json')
+    limits = dict(fp32=LIMITS, max_drop=a.max_drop, min_agreement=a.min_agreement)
     reports, performance = {}, {}
     samples = int((base / 'torch/count.txt').read_text()) * a.repeats
     performance['pth'] = load(base / 'torch/benchmark.json')
@@ -78,6 +82,7 @@ def analyze(a):
             'p50_ms',
             performance[mode]['p50_ms'],
         )
+        bind_score(out, mode, result, inputs, evaluation, limits, sources, performance)
         save(path / 'alignment.json', result)
     if any(m['samples'] != samples for m in performance.values()):
         raise ValueError('Mismatched benchmark sample count')
@@ -89,10 +94,9 @@ def analyze(a):
         status=status,
         task=task,
         epoch=meta['epoch'],
-        mode=meta.get('occ_mode', 'det'),
-        inputs=load(out / 'run.json')['config'],
-        evaluation=load(out / 'evaluation.json'),
-        limits=dict(fp32=LIMITS, max_drop=a.max_drop, min_agreement=a.min_agreement),
+        mode=meta.get('occ_mode', 'binary') if task == 'occ' else 'det',
+        inputs=inputs, evaluation=evaluation, limits=limits,
+        release=dict(status='not_evaluated'),
         results=reports,
         performance=performance,
     )

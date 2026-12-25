@@ -150,6 +150,9 @@ int main(int argc, char** argv) try {
     const Node frames=YAML::LoadFile((data/"frames.json").string());
     require(frames.IsSequence(),"frames.json must be a list");
     cv::setNumThreads(1);
+    // Sample outside the timed loop. This is device-wide free memory, not a process peak.
+    size_t initialFree=0, totalMemory=0, maxDelta=0;
+    if (bench) cudaCheck(cudaMemGetInfo(&initialFree, &totalMemory));
     std::unique_ptr<Runner> runner;
     if (!prepareOnly) runner=std::make_unique<Runner>(model,meta);
     vector<double> times;
@@ -168,6 +171,11 @@ int main(int argc, char** argv) try {
         Outputs out;
         if (runner) {
             out=runner->infer(in,warmup,repeats,times);
+            if (bench) {
+                size_t freeNow;
+                cudaCheck(cudaMemGetInfo(&freeNow, &totalMemory));
+                if (initialFree>freeNow) maxDelta=std::max(maxDelta, initialFree-freeNow);
+            }
             savePredictions(out,meta,dir);
         }
         if (argc>5) {
@@ -186,6 +194,9 @@ int main(int argc, char** argv) try {
     }
     require(index>0,"No frames for split "+split);
     if (bench) {
+        auto memory=openOutput(output/"device_delta_bytes.txt");
+        memory << maxDelta << '\n';
+        memory.close();
         auto file=openOutput(output/"timing_ms.txt");
         for (double ms: times) file << std::setprecision(12) << ms << '\n';
     }

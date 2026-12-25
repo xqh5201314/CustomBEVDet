@@ -204,7 +204,7 @@ def test_no_feasible_search_produces_report_and_no_package(tmp_path):
     assert not (tmp_path / 'deploy').exists()
 
 
-def test_resume_rechecks_policy_accuracy_and_timing(tmp_path):
+def test_resume_rechecks_policy_accuracy_and_timing(tmp_path, monkeypatch):
     a = SimpleNamespace(task='occ', output=tmp_path)
     row = candidate(0, [2.5])
     row.update(int8=1, half=0)
@@ -230,12 +230,17 @@ def test_resume_rechecks_policy_accuracy_and_timing(tmp_path):
         status='passed',
         errors=[],
     )
+    alignment['engine_minus_pth'] = row['delta']
     save(model / 'alignment.json', alignment)
-    save(folder / 'comparison.json', dict(results={MODE: alignment}))
+    save(folder / 'comparison.json', dict(results={MODE: alignment}, inputs={}, limits={}, evaluation={},
+        performance={MODE: dict(times_ms=row['times_ms'])}))
+    # File and score binding have separate integration tests. Isolate resume checks here.
+    monkeypatch.setattr('tools.custom_bev.quantization.mixed_search.verify_score',
+                        lambda *args: load(model / 'alignment.json'))
     result = []
 
     def resume():
-        run_case(a, None, {'validation': [1]}, {'fp32': alignment}, case, result)
+        run_case(a, None, dict(validation=[1], sources={}, source={'config': {}}, thresholds={}, evaluation={}), {'fp32': alignment}, case, result)
 
     resume()
     assert result == [row]
@@ -252,3 +257,20 @@ def test_resume_rechecks_policy_accuracy_and_timing(tmp_path):
     (model / 'model.engine').write_bytes(b'changed')
     with pytest.raises(ValueError, match='changed'):
         resume()
+
+
+def test_search_only_selects_a_candidate_by_default(tmp_path):
+    row = candidate(1, [3.0])
+    folder = tmp_path / 'trials' / row['id'] / MODE / 'occ'
+    folder.mkdir(parents=True)
+    (folder / 'model.engine').write_bytes(b'test')
+    row['sha256'] = digest(folder / 'model.engine')
+    args = SimpleNamespace(task='occ', output=tmp_path, objective='p50_ms', warmup=1,
+                           repeats=1, rounds=1, diagnostic=False)
+    plan = dict(device='mock', validation=[1], objective='p50_ms', thresholds={'max_drop': 0.005},
+                orders={MODE: [dict(name='conv', score=0.5)]})
+    base = {'fp32': dict(metrics=dict(pth=row['gt'], engine=row['gt']), agreement=1.0)}
+    finish(args, plan, base, [row], {'fp32': stats([4.0])})
+    best = load(tmp_path / 'best.json')
+    assert best['id'] == row['id'] and best['release_status'] == 'not_evaluated'
+    assert best['package'] is None and not list(tmp_path.rglob('*.zip'))

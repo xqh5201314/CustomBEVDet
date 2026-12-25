@@ -29,7 +29,7 @@ bash run.sh quantize "${args[@]}" --stage report
 bash run.sh quantize "${args[@]}" --stage report --max-drop 0.01 --min-agreement 0.95
 
 # 单独打包一个候选引擎
-bash run.sh package --out build/occ18_trial --mode fp16
+bash run.sh package --out build/occ18_trial --mode fp16 --diagnostic
 ```
 
 默认按顺序运行全部阶段。若需分步运行，保留其余参数不变。
@@ -136,7 +136,7 @@ bash run.sh search-mixed --out build/quant_occ18 --study work_dirs/occ18 \
 2. **构建**。各量化方法分别排序。默认使用审计覆盖的全部 INT8 方法，也可用 `--modes int8_minmax int8_qdq` 等选子集。`--steps` 表示相对源策略累计新增的保护层数，默认 0、4、12、24、40。始终从原策略重建 0 层对照组。超大步数会截断以预留至少一个 INT8 候选。Entropy 和 MinMax 每次在原训练帧上校准，ModelOpt 每次重新生成 Q/DQ ONNX 并用 ORT 推理。每个候选都用原构建器重新生成无中间观测输出的发布引擎。
 3. **实际精度和 GT**。每轮核对图像、索引、时间戳、解码和引擎检查器。检查指定回退的卷积是否实际使用 Half 权重，保护层不能仍为 INT8，且至少一个卷积须为 INT8。保留具体融合名称和权重类型。权重类型无法说明整个算子内部的累加精度。用完整验证集比较检测 mAP、NDS、NDS_custom，或 OCC 的 mIoU、占用 IoU 等可用指标。每项须同时满足 `候选值 ≥ 基线值 - max_drop` 和 `候选值 ≥ 基线值 × min_retention`。另检查与 PyTorch 的检测框 F1 或有标注体素的一致率。任何一项不满足就淘汰。默认绝对损失上限为 0.005，保留比例为 0.95，一致率下限为检测 0.90、OCC 0.97。这些是样例搜索门限，不代表业务上线要求。
 4. **细搜**。初始候选全部跑完后，在首次测速最快的达标方案附近选择相邻档位的中点，优先试较少的保护层数。如果全都未达标，优先从违反条件少且一致率高的量化方法继续增加保护层。默认最多增加 3 次构建。`--refine 0` 只运行初始档位。搜索覆盖排序后的部分组合，最快结果仅适用于已测试候选和本机环境。
-5. **复测与交付**。按 `--rounds 2` 正反序交替复测所有入围引擎和 FP32、可用的 FP16 基线。每帧 `--warmup 3` 次，正式 `--repeats 10` 次，复测时再次核对 GT 和一致率。计时覆盖数据上传、引擎执行及输出回传，排除图像解码、后处理和文件读写。按合并复测样本的 `--objective p50_ms` 选择最小值，可改 `p95_ms` 或 `mean_ms`。入选后直接打包已验证的同一个引擎，无需再次构建。若全部淘汰，保留报告，返回非零状态和 `no_feasible_candidate`，不生成推荐包。
+5. **复测与交付**。按 `--rounds 2` 正反序交替复测所有入围引擎和 FP32、可用的 FP16 基线。每帧 `--warmup 3` 次，正式 `--repeats 10` 次，复测时再次核对 GT 和一致率。计时覆盖数据上传、引擎执行及输出回传，排除图像解码、后处理和文件读写。按合并复测样本的 `--objective p50_ms` 选择最小值，可改 `p95_ms` 或 `mean_ms`。入选后只保存候选与评分。显式传入 `--diagnostic` 可另生成诊断包。若全部淘汰，保留报告，返回非零状态和 `no_feasible_candidate`，不生成推荐包。
 
 多个策略可能构建出相同的发布引擎。对于 SHA-256 相同的达标引擎，先核对 GT 分数和一致率相同，再汇总复测样本计算延迟，避免同一个引擎因计时波动获得多次入选机会。报告中保留各策略的单独复测延迟和合并计时来源。
 
@@ -149,15 +149,66 @@ bash run.sh search-mixed --out build/quant_occ18 --study work_dirs/occ18 \
 | `production.json`、`progress.json` | 重新计算的基线和已完成试验的首次测速与评分 |
 | `trials/<方案>/` | 每次的 `policy.json`、`precision.json`、ONNX、发布引擎、构建日志和三端 `alignment.json` |
 | `summary.csv`、`search.json`、`timings.json` | 选优总表、完整搜索结果和每轮计时样本 |
-| `best.json`、`deploy/*.zip` | 达标候选中的最优策略、门限、引擎路径、校验值和推理部署包 |
+| `best.json`、`diagnostics/*.zip` | 达标候选中的最优策略、门限、引擎路径、校验值和可选诊断包 |
 
 搜索开始时严格检查 FP32 的 PyTorch、ONNX 和 TensorRT 输出。OCC 搜索将 CPU 验证进程的 `BEV_ORT_THREADS` 固定为 1，降低并行累加引入的波动，原有 FP32 门限保持不变。该设置不影响 TensorRT 测速。基线不通过时查看 `logs/failed_alignment_fp32.json`。如果构建或输入完整性检查失败，先处理原因，再用 `--resume` 继续。
 
 多次构建会保留候选模型，需要有足够的磁盘空间。可用 `TMPDIR` 指定临时目录。源实验文件保持不变，搜索过程中不会写入外部高性能推理工程。
 
-## 交付给推理仓库
+## 从候选到发布
 
-`bash run.sh package --out build/occ18_trial --mode fp16` 生成 `deploy/occ-fp16.zip`。包含引擎、模型和预处理元数据、视锥常量、配套池化插件、插件许可及 `deployment.json`，不包含训练样本、PTH 或验证集张量。包内记录验收状态。只允许打包完整验证过且没有失败的实验，`review` 仍需结合实际指标决定。
+`quantize` 的 `passed` 表示选定的精度检查通过。`search-mixed` 的 `passed` 表示找到了满足搜索条件的候选。二者都可以用于定位差异，正式交付另用 `verify-release` 评估冻结的引擎。
+
+### 用已有引擎复测
+
+每次为 `--output` 指定新目录。命令只重编译本仓库的 C++ 参考程序，使用选中引擎和原插件。在同一批数据上重新运行 checkpoint、对应的 ONNX 和引擎，逐帧核对预处理、六个检测头或 OCC 概率、解码结果和 GT。QDQ 候选使用该策略量化后的 ONNX。原搜索目录及历史分数保持不变。
+
+```bash
+# mini 只有 train 和 val，诊断包始终标记为 review
+bash run.sh verify-release --out build/quant_det/mixed_search \
+  --study work_dirs/study --data data/mini_attr \
+  --policy configs/release_det.example.json --diagnostic --output build/check_det
+
+bash run.sh verify-release --out build/quant_occ18/mixed_search \
+  --study work_dirs/occ18 --data data/mini_occ18 \
+  --policy configs/release_occ18.example.json --diagnostic --output build/check_occ18
+
+# 正式示例，使用独立 test 和已确定的项目门限
+bash run.sh verify-release --out build/my_quant --mode fp16 \
+  --study work_dirs/my_project --data data/my_project \
+  --policy configs/my_release.json --output build/release_001
+
+# 在原始数据和权重仍可访问时，再次核验并打包
+bash run.sh package --out build/release_001 --mode fp16
+```
+
+普通量化目录需要 `--mode`。混合精度搜索目录省略该参数，程序从 `best.json` 定位胜出引擎并核对 SHA256。缺少新版证据的旧评分不能直接打包。完整的旧实验仍可通过上述命令重新采集。单独重算量化报告时需先运行新版 `quantize --stage verify`，再使用 `--stage report`。切换解码器版本时建议新建实验，旧的搜索进度不能直接续跑。
+
+### 设置验收门限
+
+[检测示例](../../../configs/release_det.example.json) 和 [18 类 OCC 示例](../../../configs/release_occ18.example.json) 用于演示拒绝条件，项目没有内置业务合格线。正式使用前先按任务确定门限，锁定模型与策略，再运行独立测试。所有分数均用 0 到 1 的比例，`0.005` 代表 0.5 个百分点。
+
+| 配置 | 判定方式 |
+|---|---|
+| `min_gt` | PTH、ONNX、Engine 各自都必须达到的绝对下限，必填且大于零 |
+| `max_drop`、`min_retention` | ONNX 和 Engine 对 PTH 的最大绝对下降量、最低保留比例 |
+| `min_agreement` | 三端两两比较。检测按同类且 XY 距离小于 0.5 米的一对一匹配 F1，OCC 仅计算已观察体素 |
+| `max_decoded` | 检测任务对匹配框逐项约束置信度、三维中心和尺寸。监督 yaw 或速度时还需对应的弧度、米每秒上限 |
+| `min_frames`、`min_scenes` | 有标注的 test 最少帧数及具名场景数 |
+| `max_p95_ms` | 逐帧预热后，检查 H2D、执行和 D2H 的合计延迟，排除图像预处理、解码和文件读写 |
+| `max_device_delta_mib` | 可选。引擎加载前与逐帧推理后设备空闲显存的最大下降量。受其他 GPU 进程影响，不能表示进程内存峰值 |
+
+`min_gt` 的检测字段为 `mAP` 加 `NDS`，适用标签不完整时可以明确选择 `NDS_custom` 替代 `NDS`。二值 OCC 使用 `occupied_iou`，三分类增加 `miou`、`obstacle_iou`，18 类使用 `miou` 和 `occupied_iou`。缺失指标、非有限值或错误的任务字段会阻止正式发布。
+
+同一份 `frames.json` 在量化前就应包含 train 和带标签的 test，有 val 时单独划分。test 不得参与训练、校准、选模、搜索和调门限。程序检查跨集合场景、时间戳和图像内容重复。实际使用历史仍需由数据管理流程确保。mini 的 8 帧 val 不能改名充当独立 test。
+
+### 解码与证据
+
+Python 和 C++ 统一按 FP32 分数降序、类别与网格组成的扁平索引降序选取候选，并在圆形 NMS 保留这一顺序。每次检测验证还将引擎本身的原始头交给 Python 复解码，核对 C++ 输出数量、类别、顺序及各监督字段。`engine_decode` 记录每项最大误差，分数容差 1e-7，其余字段容差 1e-5。此项检查在混合精度下也执行，独立于不同后端之间的量化误差。
+
+`status.json` 记录发布状态，`comparison.json` 和 `alignment.json` 记录对齐、逐项门限及失败原因。只有通过独立验收的结果才生成 `deploy/<任务>-<精度>.zip`。诊断模式在 val 对齐通过后可生成带 `-diagnostic.zip` 后缀的文件，`deployment.json` 中始终为 `acceptance=review`。诊断命令成功仅表示诊断完成。
+
+打包前复核权重、清单、评估所用图像和标定、任务标签、ONNX、引擎、插件、视锥文件、元数据、门限和评分。打包后复核 ZIP 中的文件摘要。摘要用于检测实验混用和文件变动，不提供发布者身份认证。本地报告含数据和权重路径，请只交付 ZIP。包内含引擎、模型元数据、视锥常量、池化插件、插件许可及 `deployment.json`，不含样本或 checkpoint。
 
 当前输入为 FP32 全图 RGB NCHW 和五个动态 INT32 索引，输出为 FP32 概率或六个检测头。18 类概率布局为 BCZYX，类别 17 为空闲。消费方应按 `model.json` 读取图像分辨率、类别顺序和坐标，按名称绑定。若目标框架已有同名插件，先检查序列化字段和版本，再决定加载哪一份。使用 FP16 图像绑定、ROI 裁剪或直接读取类别 ID 的运行时需要另做适配。更换 GPU 或 TensorRT 版本时在目标环境重新构建并验收。
 

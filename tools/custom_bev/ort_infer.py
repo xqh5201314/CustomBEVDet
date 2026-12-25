@@ -8,14 +8,14 @@ import numpy as np
 import onnxruntime as ort
 
 
-def run(directory, source):
+def run(directory, source, graph=None):
     meta = json.loads((directory / 'model.json').read_text())
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = int(os.environ.get('BEV_ORT_THREADS', '4'))
     if opts.intra_op_num_threads < 1:
         raise ValueError('BEV_ORT_THREADS must be positive')
     print('ONNX Runtime intra-op threads', opts.intra_op_num_threads)
-    sess = ort.InferenceSession(str(directory / 'model.onnx'), sess_options=opts,
+    sess = ort.InferenceSession(str(graph or directory / 'model.onnx'), sess_options=opts,
                                 providers=['CPUExecutionProvider'])
     dest = directory / 'onnx'
     dest.mkdir(exist_ok=True)
@@ -47,7 +47,10 @@ if __name__ == '__main__':
     p.add_argument('build', type=Path)
     p.add_argument('--source', choices=['torch', 'cpp'], default='torch')
     p.add_argument('--tasks', choices=['det', 'occ'], nargs='+', default=['det', 'occ'])
+    p.add_argument('--graph', type=Path, help='Explicit ONNX graph for one frozen candidate')
     args = p.parse_args()
+    if args.graph and len(args.tasks) != 1:
+        p.error('--graph requires exactly one task')
     print('ONNX Runtime', ort.__version__, 'CPU')
     for task in args.tasks:
-        run(args.build / task, args.source)
+        run(args.build / task, args.source, args.graph)

@@ -1,0 +1,12 @@
+{
+  "min_gt": {
+    "miou": 0.2,
+    "occupied_iou": 0.3
+  },
+  "max_drop": 0.005,
+  "min_retention": 0.95,
+  "min_agreement": 0.97,
+  "min_frames": 100,
+  "min_scenes": 5,
+  "max_p95_ms": 25
+}

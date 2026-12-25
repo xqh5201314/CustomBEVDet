@@ -48,10 +48,10 @@ bash run.sh quantize --task occ --data data/mini_occ18 --study work_dirs/occ18 \
   --weights best_miou.pth --out build/my_quant_occ18
 bash run.sh quantize --task det --data data/mini_attr --study work_dirs/study \
   --weights best.pth --out build/my_quant_det
-bash run.sh package --out build/my_quant_occ18 --mode fp16
+bash run.sh package --out build/my_quant_occ18 --mode fp16 --diagnostic
 ```
 
-打开输出目录中的 `index.html`，查看每种精度的 P50、P95、原始张量误差、预测一致率、各类 IoU 或检测 mAP、NDS。详细结果保存在 `comparison.json`。部署包位于 `deploy/`。低精度默认报告差异，实际验收可传 `--max-drop` 和 `--min-agreement`。详见[中文量化指南](tools/custom_bev/quantization/README.md)。
+打开输出目录中的 `index.html`，查看每种精度的 P50、P95、原始张量误差、预测一致率、各类 IoU 或检测 mAP、NDS。详细结果保存在 `comparison.json`。低精度默认报告差异，对齐检查可传 `--max-drop` 和 `--min-agreement`。详见[中文量化指南](tools/custom_bev/quantization/README.md)。
 
 在已有量化实验上重新跑带标注的全验证集，并抽帧逐层检查数值。下面的命令使用本机已有的实验目录，复现新实验时将 `--out` 换成对应路径。
 
@@ -64,7 +64,7 @@ bash run.sh audit-layers --out build/quant_det --study work_dirs/study --data da
 
 ### 自动搜索 INT8 和 FP16 混合精度
 
-完成上述审计后，可按逐层误差和敏感度排名，自动回退部分卷积到 FP16。每个方案重新构建发布引擎，在完整验证集对 GT 评分，复测达标方案并打包延迟最低的一份。
+完成上述审计后，可按逐层误差和敏感度排名，自动回退部分卷积到 FP16。每个方案重新构建发布引擎，在完整验证集对 GT 评分，复测达标方案并选出延迟最低的候选。追加 `--diagnostic` 可导出诊断包。
 
 ```bash
 bash run.sh search-mixed --out build/quant_det --study work_dirs/study \
@@ -74,6 +74,19 @@ bash run.sh search-mixed --out build/quant_occ18 --study work_dirs/occ18 \
 ```
 
 结果见实验目录下的 `mixed_search/index.html`。已有结果请用 `--output` 指定新目录。可选 `--plan-only` 预览策略。详见[搜索流程、门限和交付物](tools/custom_bev/quantization/README.md#自动混合精度搜索)。
+
+### 模型发布验收
+
+`quantize` 和 `search-mixed` 负责验证与选型。交付前用 `verify-release` 对冻结的引擎重新跑 PTH、ONNX、TensorRT 和 GT。正式包要求独立 test、明确的任务精度下限、输出一致性、解码误差和延迟全部通过。打包会重新检查模型、数据、门限和实测结果的摘要。
+
+```bash
+# nuScenes mini 只做 val 诊断，输出带 -diagnostic 后缀的 review 包
+bash run.sh verify-release --out build/quant_det/mixed_search \
+  --study work_dirs/study --data data/mini_attr \
+  --policy configs/release_det.example.json --output build/check_det --diagnostic
+```
+
+正式验收使用包含独立 test 的数据，明确填写业务门限并去掉 `--diagnostic`。详见[从候选到发布](tools/custom_bev/quantization/README.md#从候选到发布)。
 
 ## 检测评估
 

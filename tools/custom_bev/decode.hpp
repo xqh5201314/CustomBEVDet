@@ -38,10 +38,11 @@ inline vector<Box> decode(const Outputs& out, const Node& meta) {
     require(heat.size() == cells * meta["classes"].size() && reg.size()==2u*cells &&
             dim.size()==3u*cells && rot.size()==2u*cells && vel.size()==2u*cells &&
             z.size()==size_t(cells), "Unexpected CenterHead shape");
-    // Global top K over all (class, y, x), equivalent to top K per class then global K.
+    // Descending (FP32 score, flattened class/y/x index) through top K and NMS.
+    // Round sigmoid once to FP32, as in the Python head, including at the cutoff.
     vector<std::pair<float,int>> peaks;
     for (size_t i=0; i<heat.size(); ++i) {
-        const float score = 1.f/(1.f+std::exp(-heat[i]));
+        const float score = static_cast<float>(1.0/(1.0+std::exp(-double(heat[i]))));
         if (score>threshold) peaks.emplace_back(score,int(i));
     }
     const auto k = std::min(meta["topk"].as<size_t>(),peaks.size());

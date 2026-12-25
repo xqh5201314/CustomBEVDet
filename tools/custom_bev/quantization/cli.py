@@ -124,6 +124,17 @@ def onnx_dir(root, task, mode):
     return root / ('int8_qdq' if mode == 'int8_qdq' else 'fp32') / task
 
 
+def engine_files(root, task, mode):
+    d = root / mode / task
+    files = [d / name for name in ('model.engine', 'model.json', 'frustum.f32', 'layers.json')]
+    files.extend([root / 'libcustom_pool.so', onnx_dir(root, task, mode) / 'model.onnx'])
+    if mode.startswith('int8'):
+        files.extend([root / 'policy.json', root / 'calib/manifest.json'])
+    if mode == 'int8_qdq':
+        files.append(d / 'calibration.json')
+    return files
+
+
 def seal_engine(root, task, mode, require_int8=True):
     d = root / mode / task
     src = onnx_dir(root, task, mode)
@@ -139,12 +150,6 @@ def seal_engine(root, task, mode, require_int8=True):
         raise ValueError('No matching convolution weights in engine, inspect layers.json')
     if (mode == 'fp16' and not counts['Half']) or (mode == 'fp32' and set(counts) != {'Float'}):
         raise ValueError('Engine precision mismatch')
-    files = [d / name for name in ('model.engine', 'model.json', 'frustum.f32', 'layers.json')]
-    files.extend([root / 'libcustom_pool.so', src / 'model.onnx'])
-    if mode.startswith('int8'):
-        files.extend([root / 'policy.json', root / 'calib/manifest.json'])
-    if mode == 'int8_qdq':
-        files.append(d / 'calibration.json')
     save(
         d / 'manifest.json',
         dict(
@@ -154,7 +159,7 @@ def seal_engine(root, task, mode, require_int8=True):
             tensorrt='.'.join(macros[k] for k in ('MAJOR', 'MINOR', 'PATCH', 'BUILD')),
             weights=counts,
             onnx=str((src / 'model.onnx').relative_to(root)),
-            sha256=hashes(root, files),
+            sha256=hashes(root, engine_files(root, task, mode)),
             inputs=dict(img='float32 NCHW', **{key: 'int32 dynamic' for key in INDEX}),
             outputs={key: 'float32' for key in meta['output_names']},
             preprocess='OpenCV INTER_LINEAR RGB, full image, mean 123.675/116.28/103.53, std 58.395/57.12/57.375',
@@ -184,7 +189,13 @@ def build(a):
         seal_engine(out, a.task, mode, require_int8=not getattr(a, 'inspect_fallback', False))
 
 
-def verify(a):
+def capture_fingerprint(a, sources):
+    return dict(sources=sources, manifests={
+        mode: digest(a.out / mode / a.task / 'manifest.json') for mode in a.modes
+    })
+
+
+def verify(a, sources):
     out = a.out
     timing = ['--warmup', a.warmup, '--repeats', a.repeats]
     run(
@@ -233,6 +244,7 @@ def verify(a):
             a.warmup,
             a.repeats,
         )
+    save(out / 'sources.json', sources)
     save(out / 'evaluation.json', verification_args(a))
 
 
@@ -295,8 +307,8 @@ def main():
     if record['config'] != cfg:
         raise ValueError('Use the same data, checkpoint and quantization options as prepare')
     verify_files(a.out, record['sha256'])
+    save(a.out / 'status.json', dict(status='incomplete'))
     if a.stage != 'report':
-        save(a.out / 'status.json', dict(status='incomplete'))
         save(a.out / 'evaluation.json', {})
     if a.stage in ('all', 'build'):
         build(a)
@@ -304,13 +316,18 @@ def main():
             return
     for mode in a.modes:
         verify_files(a.out, load(a.out / mode / a.task / 'manifest.json')['sha256'])
+    from .evidence import source_inputs
+
     if a.stage in ('all', 'verify'):
-        verify(a)
+        verify(a, capture_fingerprint(a, source_inputs(a, cfg, verification_args(a))))
     if load(a.out / 'evaluation.json') != verification_args(a):
         raise ValueError('Run verify with the same split, labels and benchmark settings first')
     from .report import analyze
 
-    analyze(a)
+    sources = source_inputs(a, cfg, verification_args(a))
+    if not (a.out / 'sources.json').exists() or capture_fingerprint(a, sources) != load(a.out / 'sources.json'):
+        raise ValueError('Missing or changed evaluation sources. Run --stage verify again.')
+    analyze(a, sources)
 
 
 if __name__ == '__main__':
