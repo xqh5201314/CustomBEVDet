@@ -40,6 +40,11 @@ def read_pcd(path):
 
 
 def read_points(path, dim):
+    return read_scan(path, dim)[0]
+
+
+def read_scan(path, dim, point_labels=None, semantic=False):
+    """Apply the same finite-XYZ filter to the scan and optional return labels."""
     suffix = path.suffix.lower()
     if suffix == '.bin':
         if dim < 3:
@@ -54,7 +59,16 @@ def read_points(path, dim):
     if points.ndim != 2 or points.shape[1] < 3:
         raise ValueError(f'{path}: expected N x D, D >= 3')
     xyz = np.ascontiguousarray(points[:, :3], dtype=np.float32)
-    xyz = xyz[np.isfinite(xyz).all(1)]
+    valid = np.isfinite(xyz).all(1)
+    hits = None
+    if point_labels is not None:
+        hits = np.load(str(point_labels), allow_pickle=False)
+        allowed = list(range(17)) + [255] if semantic else [1, 2, 255]
+        if (hits.shape != (len(xyz),) or hits.dtype != np.uint8
+                or not np.isin(hits, allowed).all()):
+            raise ValueError(f'{point_labels}: expected one uint8 from {allowed} per raw point ({len(xyz)})')
+        hits = hits[valid]
+    xyz = xyz[valid]
     if not len(xyz):
         raise ValueError(f'{path}: no finite XYZ')
-    return xyz
+    return xyz, hits

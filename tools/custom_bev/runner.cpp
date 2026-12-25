@@ -2,6 +2,7 @@
 #include "decode.hpp"
 #include <NvInfer.h>
 #include <cuda_runtime.h>
+#include <chrono>
 #include <iostream>
 #include <memory>
 
@@ -42,7 +43,7 @@ class Runner {
     std::unique_ptr<IExecutionContext> context;
     std::map<string,DeviceBuffer> buffers;
     std::map<string,int> outputChannels;
-    int ncams, h, w, nx, ny;
+    int ncams, h, w, nx, ny, occClasses = 1;
 
     int binding(const string& name, bool input, DataType type) const {
         const int i = engine->getBindingIndex(name.c_str());
@@ -68,7 +69,10 @@ public:
         w = meta["input_size"][1].as<int>();
         nx = meta["dims"][0].as<int>();
         ny = meta["dims"][1].as<int>();
-        if (meta["task"].as<string>()=="occ") outputChannels={{"probability",meta["dims"][2].as<int>()}};
+        if (meta["task"].as<string>()=="occ") {
+            occClasses = occChannels(meta);
+            outputChannels={{"probability",meta["dims"][2].as<int>()}};
+        }
         else outputChannels={{"reg",2},{"height",1},{"dim",3},{"rot",2},{"vel",2},
                              {"heatmap",int(meta["classes"].size())}};
         require(engine->getNbBindings()==6+int(outputChannels.size()),"Wrong engine or metadata");
@@ -77,7 +81,7 @@ public:
                 "Image shape mismatch");
     }
 
-    Outputs infer(const Input& in) {
+    Outputs infer(const Input& in, int warmup, int repeats, vector<double>& times) {
         vector<void*> ptr(engine->getNbBindings(),nullptr);
         auto upload = [&](const string& name, const auto& values, DataType type) {
             const int i = binding(name,true,type);
@@ -89,7 +93,6 @@ public:
             }
             size_t n = values.size()*sizeof(values[0]);
             ptr[i] = buffers[name].reserve(n);
-            cudaCheck(cudaMemcpy(ptr[i],values.data(),n,cudaMemcpyHostToDevice));
         };
         upload("img",in.img,DataType::kFLOAT);
         for (const auto& kv:in.indices) upload(kv.first,kv.second,DataType::kINT32);
@@ -98,16 +101,31 @@ public:
         for (const auto& [name,c]:outputChannels) {
             const int i = binding(name,false,DataType::kFLOAT);
             const auto d = context->getBindingDimensions(i);
-            require(d.nbDims==4 && d.d[0]==1 && d.d[1]==c && d.d[2]==ny && d.d[3]==nx,
+            const int k = occClasses==1 ? 1 : 2;
+            require(d.nbDims==k+3 && d.d[0]==1 && (k==1 || d.d[1]==occClasses)
+                    && d.d[k]==c && d.d[k+1]==ny && d.d[k+2]==nx,
                     "Output layout differs for "+name);
-            outputs[name].resize(size_t(c)*ny*nx);
+            outputs[name].resize(size_t(occClasses)*c*ny*nx);
             ptr[i] = buffers[name].reserve(outputs[name].size()*sizeof(float));
         }
         require(std::find(ptr.begin(),ptr.end(),nullptr)==ptr.end(),"Unbound engine input/output");
-        require(context->executeV2(ptr.data()),"TensorRT inference failed");
+        // Measure from host inputs to host raw outputs. Exclude decode and disk I/O.
+        const auto copy = [&](const string& name, const auto& values) {
+            cudaCheck(cudaMemcpy(ptr[engine->getBindingIndex(name.c_str())],values.data(),
+                                 values.size()*sizeof(values[0]),cudaMemcpyHostToDevice));
+        };
+        for (int i=-warmup; i<repeats; ++i) {
+            auto start = std::chrono::steady_clock::now();
+            copy("img",in.img);
+            for (const auto& kv:in.indices) copy(kv.first,kv.second);
+            require(context->executeV2(ptr.data()),"TensorRT inference failed");
+            for (auto& [name,values]:outputs)
+                cudaCheck(cudaMemcpy(values.data(),buffers[name].data,values.size()*sizeof(float),
+                                     cudaMemcpyDeviceToHost));
+            auto elapsed = std::chrono::steady_clock::now()-start;
+            if (i>=0) times.push_back(std::chrono::duration<double,std::milli>(elapsed).count());
+        }
         for (auto& [name,values]:outputs) {
-            cudaCheck(cudaMemcpy(values.data(),buffers[name].data,values.size()*sizeof(float),
-                                 cudaMemcpyDeviceToHost));
             require(std::all_of(values.begin(),values.end(),[](float v){return std::isfinite(v);}),
                     "Nonfinite output for "+name);
         }
@@ -118,15 +136,23 @@ public:
 
 int main(int argc, char** argv) try {
     using namespace custom_bev;
-    require((argc==5 || (argc==6 && string(argv[5])=="--dump")),
-            "Usage: custom_infer MODEL_DIR DATA_ROOT SPLIT OUTPUT_DIR [--dump]");
+    bool prepareOnly=argc==7 && string(argv[5])=="--prepare";
+    bool bench=argc==8 && string(argv[5])=="--bench";
+    require(argc==5 || (argc==6 && string(argv[5])=="--dump") || prepareOnly || bench,
+            "Usage: custom_infer MODEL_DIR DATA_ROOT SPLIT OUTPUT_DIR [--dump|--prepare N|--bench WARMUP REPEATS]");
+    const int warmup=bench ? std::stoi(argv[6]) : 0, repeats=bench ? std::stoi(argv[7]) : 1;
+    const int limit=prepareOnly ? std::stoi(argv[6]) : 0;
+    require(warmup>=0 && repeats>0 && (!prepareOnly || (limit>0 && string(argv[3])=="train")),
+            "Invalid benchmark arguments or calibration split");
     const fs::path model=argv[1], data=argv[2], output=argv[4];
     const string split=argv[3];
     const Node meta=YAML::LoadFile((model/"model.json").string());
     const Node frames=YAML::LoadFile((data/"frames.json").string());
     require(frames.IsSequence(),"frames.json must be a list");
     cv::setNumThreads(1);
-    Runner runner(model,meta);
+    std::unique_ptr<Runner> runner;
+    if (!prepareOnly) runner=std::make_unique<Runner>(model,meta);
+    vector<double> times;
     const auto grid=model/"frustum.f32";
     const auto size=fs::file_size(grid);
     require(size%sizeof(float)==0,"Invalid frustum file");
@@ -138,10 +164,13 @@ int main(int argc, char** argv) try {
         if (split!="all" && frame["split"].as<string>("train")!=split) continue;
         const auto dir=output/std::to_string(index);
         const Input in=prepare(data,frame,meta,frustum);
-        const Outputs out=runner.infer(in);
         fs::create_directories(dir);
-        savePredictions(out,meta,dir);
-        if (argc==6) {
+        Outputs out;
+        if (runner) {
+            out=runner->infer(in,warmup,repeats,times);
+            savePredictions(out,meta,dir);
+        }
+        if (argc>5) {
             dump(dir/"img.f32",in.img);
             for (const auto& [name,v]:in.indices) dump(dir/(name+".i32"),v);
             for (const auto& [name,v]:out)
@@ -153,8 +182,13 @@ int main(int argc, char** argv) try {
         std::cout << meta["task"].as<string>() << " frame " << index++ << "  "
                   << in.indices.at("ranks_bev").size() << " points, "
                   << in.indices.at("interval_starts").size() << " intervals\n";
+        if (prepareOnly && index==limit) break;
     }
     require(index>0,"No frames for split "+split);
+    if (bench) {
+        auto file=openOutput(output/"timing_ms.txt");
+        for (double ms: times) file << std::setprecision(12) << ms << '\n';
+    }
     return 0;
 } catch (const std::exception& err) {
     std::cerr << err.what() << '\n';

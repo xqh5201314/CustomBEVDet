@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>语义 OCC 验证报告</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f8;color:#122d42;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1220px;padding:26px;margin:auto}h1,h2,h3,p{margin:0 0 10px}h1{font-size:clamp(23px,4vw,34px)}h2{font-size:21px}
+p,small{color:#466279}section{background:white;border-radius:14px;margin:16px 0;padding:18px;border:1px solid #e0e7ef}
+.row,.controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap}label{display:flex;align-items:center;gap:8px;max-width:100%}
+button,select,input{font:inherit;color:inherit;accent-color:#097c76}button,select{border-radius:7px;border:1px solid #c1d2df;background:#f8fbfe;padding:6px;cursor:pointer;max-width:100%}
+button:hover{background:#dbece9}.cards,.maps,#legend{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.cards>div{padding:14px 16px;background:#102d42;color:#cadbe7;border-radius:10px}.cards b{display:block;color:white;font-size:25px;font-variant-numeric:tabular-nums}
+.maps{grid-template-columns:repeat(3,minmax(0,1fr));margin:17px 0}canvas{width:100%;image-rendering:pixelated;background:#0d141e;border-radius:6px}
+#legend{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px}
+#legend button{text-align:left;font-size:14px}#legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px}
+#legend button[aria-pressed=true]{border-color:#006961;box-shadow:inset 0 0 0 1px #006961}
+#legend b{float:right}#epoch{min-width:140px;flex:1}#error{color:#9e3608}img{width:100%}
+@media(max-width:740px){.maps{grid-template-columns:1fr}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:12px}.controls label{flex-wrap:wrap}}
+</style></head><body><main>
+<h1>语义 OCC <span style="color:#48808a">/</span> 18 类验证报告</h1>
+<p id="intro"></p>
+<div class="cards"><div>语义 mIoU<b id="miou"></b></div><div>占用 IoU<b id="occ"></b></div><div>空闲 IoU<b id="free"></b></div><div>有效体素<b id="n"></b></div></div>
+<section><div class="row"><b id="count"></b><input id="epoch" aria-label="训练轮次" type="range" min="1"><button id="best"></button></div>
+<div class="controls" style="margin-top:15px"><label>验证帧<select id="frame"></select></label><label>高度<select id="z"><option value="-1">全部高度投影</option></select></label><button id="reset">显示所有类别</button></div>
+<p id="error"></p>
+<div class="maps"><div><h3>标签来源 · 掩码前</h3><canvas id="src"></canvas></div><div><h3>语义监督 · 掩码后</h3><canvas id="gt"></canvas></div><div><h3>多相机预测 · 同一区域</h3><canvas id="pred"></canvas></div></div>
+<p>来源图中，<b style="color:#1965b5">蓝色</b>为当前扫描，<b style="color:#008574">绿色</b>为历史扫描，<b style="color:#b86b1e">橙色</b>为泊松补全。俯视图横轴为雷达 +X，向上为 +Y。深色背景表示未观测或已忽略。</p>
+<h2>逐类 IoU</h2><p>点击类别可单独查看空间分布。数值按全验证集三维体素统计，切换帧或高度不会改变指标。空白分数表示该类并集为零。</p>
+<div id="legend"></div></section>
+<section><img alt="训练损失和逐轮验证分数" src="data:image/png;base64,CURVES_PNG"></section>
+</main>
+<script type="application/json" id="data">REPORT_DATA</script>
+<script>
+const el=s=>document.getElementById(s)
+const d=JSON.parse(el('data').textContent),[nf,nz,ny,nx]=d.shape
+const frame=el('frame'),z=el('z'),epoch=el('epoch'),channels=nx*ny
+let filter=-1,volume
+const fmt=x=>x==null?'—':(100*x).toFixed(2)+'%'
+d.frames.forEach((s,i)=>frame.add(new Option(s,i)))
+const dz=(d.bounds[5]-d.bounds[2])/nz
+for(let i=0;i<nz;i++) z.add(new Option((d.bounds[2]+dz*i).toFixed(2)+' 到 '+(d.bounds[2]+dz*(i+1)).toFixed(2)+' m',i))
+epoch.max=d.scores.length
+epoch.value=d.best
+el('intro').textContent=nf+' 帧验证 · 掩码 '+d.mask+' · 语义 mIoU 统计第 0 到 16 类，跳过并集为空的类别。第 17 类为空闲。'
+el('best').textContent='最佳 mIoU · 第 '+d.best+' 轮'
+const buttons=d.names.map((s,i)=>{
+ const b=document.createElement('button')
+ b.innerHTML='<i style="background:rgb('+d.palette[i]+')"></i>'+i+' '+s+' <b></b>'
+ b.title=d.keys[i]
+ b.onclick=()=>{filter=filter===i?-1:i; update()}
+ el('legend').append(b)
+ return b
+})
+function draw(id,field){
+ const c=el(id)
+ c.width=nx
+ c.height=ny
+ const ctx=c.getContext('2d'),pixels=ctx.createImageData(nx,ny)
+ const offset=(field*nf+Number(frame.value))*channels*nz
+ const key=Number(z.value),start=key<0?0:key,end=key<0?nz:key+1
+ const shades=[[13,20,30],[61,125,185],[54,201,155],[255,161,62]]
+ for(let j=0;j<channels;j++){
+  let highest=0,color=shades[0]
+  for(let k=start;k<end;k++){
+   const v=volume[offset+k*channels+j]
+   if(field===0){
+    if(v>highest){highest=v;color=shades[v]}
+   }else if(v!==255 && (filter<0||filter===v) && d.rank[v]>highest){
+    highest=d.rank[v];color=d.palette[v]
+   }
+  }
+  const p=((ny-1-Math.floor(j/nx))*nx+j%nx)*4
+  pixels.data.set(color,p)
+  pixels.data[p+3]=255
+ }
+ ctx.putImageData(pixels,0,0)
+}
+function update(){
+ const e=Number(epoch.value),s=d.scores[e-1]
+ el('count').textContent='第 '+e+' / '+d.scores.length+' 轮'
+ el('miou').textContent=fmt(s.miou)
+ el('occ').textContent=fmt(s.occupied_iou)
+ el('free').textContent=fmt(s.free_iou)
+ el('n').textContent=s.observed.toLocaleString('zh-CN')
+ buttons.forEach((b,i)=>{b.querySelector('b').textContent=fmt(s.class_iou[d.keys[i]]);b.setAttribute('aria-pressed',String(i===filter))})
+ if(volume){draw('src',0);draw('gt',1);draw('pred',e+1)}
+}
+el('best').onclick=()=>{epoch.value=d.best;update()}
+el('reset').onclick=()=>{filter=-1;update()}
+epoch.oninput=frame.onchange=z.onchange=update
+update()
+async function load(){
+ const blob=new Blob([Uint8Array.from(atob(d.volume),s=>s.charCodeAt(0))])
+ const bytes=await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()
+ if(bytes.byteLength!==(d.scores.length+2)*nf*nz*channels) throw Error('Invalid grid dimensions')
+ volume=new Uint8Array(bytes)
+ update()
+}
+load().catch(()=>el('error').textContent='无法读取体素数据，请使用支持 DecompressionStream 的新版浏览器打开。')
+</script></body></html>

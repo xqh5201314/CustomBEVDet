@@ -1,5 +1,6 @@
 """A compact single-frame BEVDet implementation for MMDetection3D 0.17.1."""
 import math
+from contextlib import contextmanager
 
 import torch
 from mmcv import ConfigDict
@@ -29,6 +30,62 @@ def grid_shape(pc_range, step):
             any(x < 16 or not math.isclose(x, round(x)) or round(x) % 8 for x in dims)):
         raise ValueError('BEV X/Y grid sizes must be multiples of 8 and >= 16')
     return [round(x) for x in dims]
+
+
+def sparse_depth_loss(logits, target):
+    """Cross-entropy on occupied camera rays only, including empty minibatches."""
+    labels = target.reshape(logits.size(0), -1)
+    loss = F.cross_entropy(logits, labels, ignore_index=-1, reduction='sum')
+    return loss / (labels >= 0).sum().clamp_min(1)
+
+
+def occupancy_loss(logits, occ, positive_weight, confidence=None):
+    """Normalize on supervised voxels, including weaker surface/history labels."""
+    known = occ != 255
+    loss = F.binary_cross_entropy_with_logits(
+        logits[known], occ[known].float(), pos_weight=positive_weight, reduction='none')
+    if confidence is None:
+        return loss.sum() / max(loss.numel(), 1)
+    weight = confidence[known]
+    return (loss * weight).sum() / weight.sum().clamp_min(1.e-6)
+
+
+def configure_occ_inference():
+    """Use the same precision and reduction order for categorical FP32 inference."""
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+    # Concurrent additions into a BEV cell can flip close argmax decisions.
+    torch.use_deterministic_algorithms(True)
+
+
+@contextmanager
+def validation_precision(categorical):
+    """Match the deployment reference for validation, then restore training settings."""
+    if not categorical:
+        yield
+        return
+    cudnn = torch.backends.cudnn.allow_tf32
+    matmul = torch.backends.cuda.matmul.allow_tf32
+    deterministic = torch.are_deterministic_algorithms_enabled()
+    try:
+        configure_occ_inference()
+        yield
+    finally:
+        torch.backends.cudnn.allow_tf32 = cudnn
+        torch.backends.cuda.matmul.allow_tf32 = matmul
+        torch.use_deterministic_algorithms(deterministic)
+
+
+def multiclass_occupancy_loss(logits, occ, class_weights, confidence=None):
+    """Cross-entropy normalized by class and observation weights on known voxels."""
+    valid = occ != 255
+    labels = occ[valid].long()
+    scores = logits.movedim(1, -1)[valid]
+    weight = class_weights[labels]
+    if confidence is not None:
+        weight = weight * confidence[valid]
+    loss = F.cross_entropy(scores, labels, reduction='none')
+    return (loss * weight).sum() / weight.sum().clamp_min(1.e-6)
 
 
 class LiftSplat(nn.Module):
@@ -65,19 +122,21 @@ class LiftSplat(nn.Module):
             raise ValueError('No frustum points in BEV. Check calibration, depth and pc_range')
         return valid.reshape(b * n, self.bins, -1), rows
 
-    def forward(self, features, intrinsics, cam2lidar):
+    def forward(self, features, intrinsics, cam2lidar, return_depth=False):
         b, n = intrinsics.shape[:2]
         if features.shape[-2:] != self.frustum.shape[1:3]:
             raise ValueError('Expected stride-16 image features')
         output = self.depth_net(features).flatten(2)
-        depth = output[:, :self.bins].softmax(1)
+        logits = output[:, :self.bins]
+        depth = logits.softmax(1)
         context = output[:, self.bins:].transpose(1, 2)
         valid, rows = self.indices(intrinsics, cam2lidar)
         cam, z, pixel = valid.nonzero(as_tuple=True)
         lifted = depth[cam, z, pixel, None] * context[cam, pixel]
         bev = lifted.new_zeros((b * self.ny * self.nx, context.size(-1)))
         bev.index_add_(0, rows, lifted)
-        return bev.view(b, self.ny, self.nx, -1).permute(0, 3, 1, 2).contiguous()
+        bev = bev.view(b, self.ny, self.nx, -1).permute(0, 3, 1, 2).contiguous()
+        return (bev, logits) if return_depth else bev
 
 
 class BEVEncoder(nn.Module):
@@ -106,20 +165,29 @@ class BEVEncoder(nn.Module):
 
 @DETECTORS.register_module()
 class CustomBEVDet(CenterPoint):
-    def __init__(self, view, bev_channels, **kwargs):
+    def __init__(self, view, bev_channels, depth_weight=0., **kwargs):
         super().__init__(**kwargs)
         self.view = LiftSplat(**view)
+        self.depth_weight = depth_weight
         self.bev_encoder = BEVEncoder(view['out_channels'], bev_channels)
 
-    def extract_feat(self, img, intrinsics, cam2lidar):
+    def _encode(self, img, intrinsics, cam2lidar, depth_target=None):
         features = self.img_backbone(img.flatten(0, 1))
         features = self.img_neck(features)[0]
-        return [self.bev_encoder(self.view(features, intrinsics, cam2lidar))]
+        bev, logits = self.view(features, intrinsics, cam2lidar, return_depth=True)
+        losses = {}
+        if depth_target is not None and self.depth_weight:
+            losses['loss_depth'] = self.depth_weight * sparse_depth_loss(logits, depth_target)
+        return [self.bev_encoder(bev)], losses
+
+    def extract_feat(self, img, intrinsics, cam2lidar):
+        return self._encode(img, intrinsics, cam2lidar)[0]
 
     def forward_train(self, img, intrinsics, cam2lidar, img_metas,
-                      gt_bboxes_3d, gt_labels_3d):
-        feats = self.extract_feat(img, intrinsics, cam2lidar)
-        return self.forward_pts_train(feats, gt_bboxes_3d, gt_labels_3d, img_metas)
+                      gt_bboxes_3d, gt_labels_3d, depth_target=None):
+        feats, losses = self._encode(img, intrinsics, cam2lidar, depth_target)
+        losses.update(self.forward_pts_train(feats, gt_bboxes_3d, gt_labels_3d, img_metas))
+        return losses
 
     def forward_test(self, img, intrinsics, cam2lidar, img_metas):
         feats = self.extract_feat(img, intrinsics, cam2lidar)
@@ -128,24 +196,41 @@ class CustomBEVDet(CenterPoint):
 
 @DETECTORS.register_module()
 class CameraOCC(CustomBEVDet):
-    """Camera-only baseline using height channels to predict binary voxels."""
-    def __init__(self, z_bins, positive_weight, **kwargs):
+    """One Bernoulli logit or C categorical logits at every voxel."""
+    def __init__(self, z_bins, positive_weight, class_weights=None, **kwargs):
         super().__init__(**kwargs)
-        self.voxel_head = nn.Conv2d(kwargs['bev_channels'], z_bins, 1)
-        self.register_buffer('positive_weight', torch.tensor(float(positive_weight)))
+        self.z_bins = z_bins
+        self.channels = 1 if class_weights is None else len(class_weights)
+        self.voxel_head = nn.Conv2d(kwargs['bev_channels'], z_bins * self.channels, 1)
+        if class_weights is None:
+            self.register_buffer('positive_weight', torch.tensor(float(positive_weight)))
+        else:
+            if self.channels not in (3, 18) or not all(0 < w < math.inf for w in class_weights):
+                raise ValueError('Expected 3 or 18 positive OCC class weights')
+            self.register_buffer('class_weights', torch.tensor(class_weights, dtype=torch.float32))
+
+    def voxel_logits(self, bev):
+        out = self.voxel_head(bev)
+        if self.channels == 1:
+            return out
+        return out.reshape(out.shape[0], self.channels, self.z_bins, *out.shape[-2:])
 
     def logits(self, img, intrinsics, cam2lidar):
-        return self.voxel_head(self.extract_feat(img, intrinsics, cam2lidar)[0])
+        return self.voxel_logits(self.extract_feat(img, intrinsics, cam2lidar)[0])
 
-    def forward_train(self, img, intrinsics, cam2lidar, img_metas, occ):
-        logits = self.logits(img, intrinsics, cam2lidar)
-        known = occ != 255
-        loss = F.binary_cross_entropy_with_logits(
-            logits[known], occ[known].float(), pos_weight=self.positive_weight)
-        return dict(loss_occ=loss)
+    def forward_train(self, img, intrinsics, cam2lidar, img_metas, occ,
+                      depth_target=None, occ_weight=None):
+        feats, losses = self._encode(img, intrinsics, cam2lidar, depth_target)
+        logits = self.voxel_logits(feats[0])
+        if self.channels == 1:
+            losses['loss_occ'] = occupancy_loss(logits, occ, self.positive_weight, occ_weight)
+        else:
+            losses['loss_occ'] = multiclass_occupancy_loss(logits, occ, self.class_weights, occ_weight)
+        return losses
 
     def forward_test(self, img, intrinsics, cam2lidar, img_metas):
-        return self.logits(img, intrinsics, cam2lidar).sigmoid()
+        logits = self.logits(img, intrinsics, cam2lidar)
+        return logits.sigmoid() if self.channels == 1 else logits.softmax(dim=1)
 
 
 def detector_config(cfg):
@@ -154,6 +239,7 @@ def detector_config(cfg):
     voxel = [cfg.bev_step, cfg.bev_step, pc[5] - pc[2]]
     grid = grid_shape(pc, cfg.bev_step) + [1]
     shared = dict(
+        depth_weight=cfg.get('depth_weight', 0.),
         img_backbone=dict(type='ResNet', depth=50, out_indices=(2, 3),
                           frozen_stages=cfg.frozen_stages, norm_eval=True, style='pytorch'),
         img_neck=dict(type='FPN', in_channels=[1024, 2048],
@@ -162,8 +248,17 @@ def detector_config(cfg):
                   input_size=cfg.input_size, pc_range=pc, step=cfg.bev_step, depth=cfg.depth),
         bev_channels=cfg.bev_channels)
     if cfg.get('task', 'det') == 'occ':
+        weights = None
+        if cfg.get('occ_mode') == 'semantic':
+            weights = cfg.semantic_class_weights
+            if len(weights) != 18:
+                raise ValueError('Semantic OCC needs 18 class weights')
+        elif cfg.get('occ_mode') == 'three':
+            weights = cfg.occ_class_weights
+            if len(weights) != 3:
+                raise ValueError('Three-class OCC needs 3 class weights')
         return ConfigDict(type='CameraOCC', z_bins=cfg.z_bins, positive_weight=cfg.positive_weight,
-                          **shared)
+                          class_weights=weights, **shared)
     return ConfigDict(
         type='CustomBEVDet', **shared,
         pts_bbox_head=dict(

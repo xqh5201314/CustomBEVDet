@@ -1,11 +1,12 @@
 """Project the exact 3D labels used by the loader. LiDAR points are optional."""
 import math
+from collections import Counter
 
 import cv2
 import numpy as np
 
 from .cloud import read_points
-from .dataset import load_image
+from .dataset import load_image, public_boxes
 from .geometry import corners, write_json
 
 GT, PRED = (94, 235, 94), (35, 144, 255)
@@ -20,7 +21,8 @@ def put(image, text, pos, color=LIGHT, scale=0.5):
 
 
 def project(xyz, k, cam2lidar):
-    camera = (xyz - cam2lidar[:3, 3]) @ cam2lidar[:3, :3]
+    # Augmented cam2lidar may include a scale and a reflection.
+    camera = (xyz - cam2lidar[:3, 3]) @ np.linalg.inv(cam2lidar[:3, :3]).T
     uvz = camera @ k.T
     return uvz[:, :2] / np.maximum(uvz[:, 2:], 1e-4), uvz[:, 2]
 
@@ -143,3 +145,92 @@ def check(ds, cfg, args):
     print(f'Preview GT counts per view: {projected}')
     if len(ds.records[args.index][2]) and not sum(projected.values()):
         print('WARNING: no boxes visible in any camera. Check calibration and coordinate axes.')
+
+
+def draw_training(ds, cfg, item, work):
+    """Use actual input tensors, including per-view image and shared BEV transforms."""
+    h, w = ds.input_size
+    cols = min(3, len(ds.cameras))
+    rows = math.ceil(len(ds.cameras) / cols)
+    width = max(560, cols * (w + 8) + 8)
+    canvas = np.full((rows * (h + 34) + 44, width, 3), (27, 18, 12), np.uint8)
+    depth = item.get('depth_target')
+    boxes = public_boxes(item['gt_bboxes_3d']) if 'gt_bboxes_3d' in item else []
+    for i, name in enumerate(ds.cameras):
+        rgb = item['img'][i].numpy().transpose(1, 2, 0)
+        rgb = rgb * [58.395, 57.12, 57.375] + [123.675, 116.28, 103.53]
+        view = np.ascontiguousarray(np.clip(rgb[:, :, ::-1], 0, 255), dtype=np.uint8)
+        if depth is not None:
+            labels = depth[i].numpy()
+            ys = np.linspace(0, h - 1, len(labels)).round().astype(int)
+            xs = np.linspace(0, w - 1, labels.shape[1]).round().astype(int)
+            for y, x in np.argwhere(labels >= 0):
+                ratio = labels[y, x] * cfg.depth[2] / (cfg.depth[1] - cfg.depth[0])
+                color = (int(255 * ratio), 155, int(255 * (1 - ratio)))
+                cv2.circle(view, (xs[x], ys[y]), 2, color, -1, cv2.LINE_AA)
+        draw_camera(view, boxes, GT, item['intrinsics'][i].numpy(), item['cam2lidar'][i].numpy())
+        top, left = (i // cols) * (h + 34) + 28, (i % cols) * (w + 8) + 8
+        canvas[top:top + h, left:left + w] = view
+        put(canvas, name, (left, top - 8))
+    legend = 'Depth bins (camera Z)    orange = near    blue = far' if depth is not None else 'Depth off'
+    if len(boxes):
+        legend += '    /    green = GT boxes'
+    put(canvas, legend, (8, len(canvas) - 16), LIGHT, .44)
+    if not cv2.imwrite(str(work / 'train_preview.jpg'), canvas):
+        raise IOError('Failed to write training preview')
+    if 'occ' in item and ds.semantic:
+        from .semantic_report import draw_semantic
+        draw_semantic(work / 'occ_supervision.png', [(item['occ_reference'], 'Current scan'),
+                                                     (item['occ'].numpy(), 'Training target')])
+    elif 'occ' in item:
+        from .occupancy import draw_occupancy
+        draw_occupancy(work / 'occ_supervision.png', item['occ_reference'], item['occ'].numpy(),
+                       training_preview=True, three=ds.three)
+
+
+def check_training(ds, cfg, args):
+    counts = Counter()
+    for i in range(len(ds)):
+        if i == args.index and args.task == 'occ':
+            item = ds.training_preview(i)
+        else:
+            item = ds[i]
+        if 'depth_target' in item:
+            depth = item['depth_target']
+            counts['valid_depth'] += int((depth >= 0).sum())
+            counts['depth_cells'] += depth.numel()
+        if 'occ' in item:
+            counts.update(item['img_metas']['occ_stats'])
+            counts['voxels'] += item['occ'].numel()
+            if ds.semantic:
+                from .taxonomy import SEMANTIC_CLASSES, FREE
+                histogram = np.bincount(item['occ'].numpy().ravel(), minlength=256)
+                counts.update(dict(zip(SEMANTIC_CLASSES, histogram[:18].tolist())))
+                counts['occupied'] += int(histogram[:FREE].sum())
+            else:
+                ground = int((item['occ'] == 1).sum())
+                obstacle = int((item['occ'] == 2).sum())
+                counts['occupied'] += ground + obstacle
+                if ds.three:
+                    counts['ground'] += ground
+                    counts['obstacle'] += obstacle
+            counts['observed'] += int((item['occ'] != 255).sum())
+        if i == args.index:
+            draw_training(ds, cfg, item, args.work_dir)
+    if counts['voxels']:
+        known = counts['reference_free'] + counts['reference_occupied']
+        counts['reference_coverage'] = known / counts['voxels']
+        counts['training_coverage'] = counts['observed'] / counts['voxels']
+    if counts['depth_cells'] and not counts['valid_depth']:
+        print('WARNING: no valid depth targets. Check camera calibration, units and depth bounds.')
+    report = dict(stats=dict(ds.stats), seed=args.seed, index=args.index, counts=dict(counts),
+                  aug_profile=cfg.get('aug_profile', 'custom'), grid_mask=ds.grid_mask,
+                  image_aug=ds.image_aug, bev_aug=ds.bev_aug, depth=ds.depth,
+                  depth_weight=cfg.get('depth_weight', 0.) if ds.depth else 0.)
+    if args.task == 'occ' and ds.semantic:
+        report.update(occ_mask=ds.occ_mask, source_confidence=ds.confidence.tolist())
+    elif args.task == 'occ':
+        report.update(occ_sweeps=cfg.get('occ_sweeps', 0), history_weight=ds.history_weight,
+                      fill_weight=ds.fill_weight)
+    write_json(args.work_dir / 'check.json', report)
+    print(dict(counts))

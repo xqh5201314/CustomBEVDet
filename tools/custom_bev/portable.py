@@ -1,5 +1,6 @@
 """Add an ONNX function for runtimes without the native bev_pool_v2 plugin."""
 import sys
+import json
 from pathlib import Path
 
 import onnx
@@ -36,8 +37,34 @@ def pool_function(channels, height, width):
                                 attributes=['output_height', 'output_width', 'output_z'])
 
 
+def restore_names(model):
+    markers = {n.output[0]: n for n in model.graph.node if n.op_type == 'ConvName' and n.domain == 'custom'}
+    if not markers:
+        return
+    names = set()
+    for n in model.graph.node:
+        if n.op_type == 'Conv':
+            tag = markers[n.input[0]]
+            name = next(a.s.decode() for a in tag.attribute if a.name == 'module')
+            if not name or name in names:
+                raise ValueError('Unmapped or reused convolution: ' + name)
+            n.name = name
+            names.add(name)
+        for i, value in enumerate(n.input):
+            while value in markers:
+                value = markers[value].input[0]
+            n.input[i] = value
+    for n in markers.values():
+        model.graph.node.remove(n)
+    for value in list(model.graph.value_info):
+        if value.name in markers:
+            model.graph.value_info.remove(value)
+
+
 def convert(src, dst):
-    model = version_converter.convert_version(onnx.load(str(src)), 16)
+    model = onnx.load(str(src))
+    restore_names(model)
+    model = version_converter.convert_version(model, 16)
     model.ir_version = 8
     pool, = [n for n in model.graph.node if n.domain == 'custom' and n.op_type == 'bev_pool_v2']
     attr = {a.name: a.i for a in pool.attribute}
@@ -49,6 +76,9 @@ def convert(src, dst):
     model.functions.append(pool_function(channels, attr['output_height'], attr['output_width']))
     onnx.checker.check_model(model)
     onnx.save(model, str(dst))
+    if any(n.name.startswith('img_backbone.') for n in model.graph.node):
+        Path(dst).with_name('convs.json').write_text(json.dumps(
+            [n.name for n in model.graph.node if n.op_type == 'Conv'], indent=2))
     print('ONNX model with portable pooling ->', dst)
 
 

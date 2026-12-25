@@ -18,6 +18,7 @@ from custom_bev.detection_metrics import ground_truth, score_records, summary
 from custom_bev.evaluate import match, metrics, objects
 from custom_bev.geometry import wrap, write_json
 from custom_bev.model import detector_config
+from custom_bev.occ_metrics import confusion, decode_occupancy, occ_summary
 
 
 BACKENDS = ('pth', 'onnx', 'engine')
@@ -74,32 +75,40 @@ def compare_boxes(a, b, supervised):
     return {k: float(v) for k, v in result.items()}
 
 
-def score(task, totals, output, ref):
-    if task == 'occ':
-        known, hits = ref['target'] != 255, ref['target'] == 1
-        totals.update(tp=int((output & hits).sum()), fp=int((output & known & ~hits).sum()),
-                      fn=int((~output & hits).sum()), observed=int(known.sum()))
-    else:
-        totals.update(match(ref['gt'], ref['labels'], output[:, 2:], output[:, 0], output[:, 1]))
+def approximate_boxes(a, b, pair, supervised):
+    """One-to-one matching for precision changes, including missing/extra boxes."""
+    xy = np.linalg.norm(a[:, None, 2:4] - b[None, :, 2:4], axis=2)
+    good = (a[:, None, 0] == b[None, :, 0]) & (xy < 0.5)
+    r, c = linear_sum_assignment(np.where(good, xy, 1e6))
+    ok = good[r, c]
+    r, c = r[ok], c[ok]
+    for key, n in [('reference', len(a)), ('candidate', len(b)), ('matched', len(r))]:
+        pair[key] = pair.get(key, 0) + n
+    if not len(r):
+        return {}
+    delta = a[r] - b[c]
+    diff = dict(score=np.max(abs(delta[:, 1])), center_m=np.linalg.norm(delta[:, 2:5], axis=1).max(),
+                size_m=np.max(abs(delta[:, 5:8])))
+    if supervised['yaw']:
+        diff['yaw_rad'] = np.max(abs(wrap(delta[:, 8])))
+    if supervised['velocity']:
+        diff['speed_mps'] = np.linalg.norm(delta[:, 9:], axis=1).max()
+    return diff
 
 
-def report_metrics(task, counts):
-    if task == 'det':
-        return metrics(counts)
-    tp = counts['tp']
-    return dict(counts, occupied_iou=tp / max(1, tp + counts['fp'] + counts['fn']))
-
-
-def validate(args, task):
+def validate(args, task, base=None, onnx_path=None, mixed=False):
     path = args.build / task
+    base = path if base is None else base
+    onnx_path = path if onnx_path is None else onnx_path
     meta = json.loads((path / 'model.json').read_text())
     head = decoder(args.study / task / args.weights) if task == 'det' else None
-    frames = int((path / 'torch/count.txt').read_text())
+    frames = int((base / 'torch/count.txt').read_text())
     require(frames > 0, 'No data')
     pairs = {f'{x}_vs_{y}': dict(max_abs={}, decoded_max={}, differing_voxels=0)
              for x, y in PAIRS}
     errors, ids = [], []
-    totals = {name: Counter() for name in BACKENDS}
+    n = {'three': 3, 'semantic': 18}.get(meta.get('occ_mode'), 2)
+    totals = {name: Counter() if task == 'det' else np.zeros((n, n), np.int64) for name in BACKENDS}
     records = {name: [] for name in BACKENDS}
     if args.labels and task == 'det':
         truth = list(ground_truth(args.data, args.split))
@@ -107,9 +116,9 @@ def validate(args, task):
     count = 0
     for i in range(frames):
         cpp = path / 'cpp' / str(i)
-        with np.load(path / 'torch' / f'{i}.npz') as z:
+        with np.load(base / 'torch' / f'{i}.npz') as z:
             ref = dict(z)
-        with np.load(path / 'onnx' / f'{i}.npz') as z:
+        with np.load(onnx_path / 'onnx' / f'{i}.npz') as z:
             onnx = dict(z)
         stamp = int(ref['timestamp'])
         ids.append(stamp)
@@ -130,7 +139,10 @@ def validate(args, task):
                 a, b = raw[x][name], raw[y][name]
                 require(a.shape == b.shape and np.isfinite(a).all() and np.isfinite(b).all(),
                         f'{task} frame {i}: incompatible {name}')
-                stats[name] = max(stats.get(name, 0.), float(np.max(abs(a-b))))
+                delta = np.abs(a-b)
+                stats[name] = max(stats.get(name, 0.), float(np.max(delta)))
+                mae = pairs[f'{x}_vs_{y}'].setdefault('mae', {})
+                mae[name] = mae.get(name, 0.) + float(delta.mean(dtype=np.float64)) / frames
         if task == 'det':
             predictions = dict(pth=ref['boxes'], onnx=decode_onnx(head, raw['onnx']),
                                engine=read_boxes(cpp / 'boxes.csv'))
@@ -142,22 +154,35 @@ def validate(args, task):
                     boxes[:, 9:] = np.nan
             for x, y in PAIRS:
                 stats = pairs[f'{x}_vs_{y}']['decoded_max']
-                diff = compare_boxes(predictions[x], predictions[y], meta['supervised'])
+                pair = pairs[f'{x}_vs_{y}']
+                if mixed:
+                    diff = approximate_boxes(predictions[x], predictions[y], pair, meta['supervised'])
+                else:
+                    diff = compare_boxes(predictions[x], predictions[y], meta['supervised'])
+                    pair['reference'] = pair['candidate'] = pair['matched'] = count
                 for k, value in diff.items():
                     require(np.isfinite(value), f'Invalid decoded {k}')
                     stats[k] = max(stats.get(k, 0.), value)
         else:
-            predictions = {k: v['probability'][0] >= meta['threshold'] for k, v in raw.items()}
+            predictions = {k: decode_occupancy(v['probability'][0], meta.get('threshold', .5))
+                           for k, v in raw.items()}
             labels = np.fromfile(cpp / 'occupied.u8', dtype='u1')
-            require(np.array_equal(labels, predictions['engine'].ravel()), 'C++ OCC threshold mismatch')
+            require(np.array_equal(labels, predictions['engine'].ravel()), 'C++ OCC decoder mismatch')
             count += labels.size
             for x, y in PAIRS:
-                pairs[f'{x}_vs_{y}']['differing_voxels'] += int(np.count_nonzero(
-                    predictions[x] != predictions[y]))
+                pair = pairs[f'{x}_vs_{y}']
+                flip = predictions[x] != predictions[y]
+                pair['differing_voxels'] += int(flip.sum())
+                if args.labels:
+                    valid = ref['target'] != 255
+                    pair['observed'] = pair.get('observed', 0) + int(valid.sum())
+                    pair['different_observed'] = pair.get('different_observed', 0) + int((valid & flip).sum())
         if args.labels:
             for name, output in predictions.items():
-                score(task, totals[name], output, ref)
-                if task == 'det':
+                if task == 'occ':
+                    totals[name] += confusion(ref['target'], output, n)
+                else:
+                    totals[name].update(match(ref['gt'], ref['labels'], output[:, 2:], output[:, 0], output[:, 1]))
                     require(truth[i]['timestamp'] == stamp, 'GT timestamp mismatch')
                     labels = output[:, 0].astype(int)
                     require(np.array_equal(labels, output[:, 0]) and
@@ -165,25 +190,39 @@ def validate(args, task):
                     records[name].append(dict(scene=truth[i]['scene'], timestamp=stamp,
                         objects=objects(output[:, 2:], labels, output[:, 1], meta['classes'])))
     for key, pair in pairs.items():
+        if task == 'occ':
+            pair['agreement'] = 1 - pair['differing_voxels'] / count
+            if args.labels:
+                require(pair['observed'] > 0, 'No observed voxels')
+                pair['observed_agreement'] = 1 - pair['different_observed'] / pair['observed']
+        else:
+            total = pair['reference'] + pair['candidate']
+            pair['agreement'] = 2 * pair['matched'] / total if total else None
+        if mixed:
+            continue
         if max(pair['max_abs'].values()) > LIMITS['raw']:
             errors.append(f'{key} raw tensors differ beyond tolerance')
         for k, value in pair['decoded_max'].items():
             if value > LIMITS[k]:
                 errors.append(f'{key} {k} differs beyond tolerance')
         if pair['differing_voxels']:
-            errors.append(f'{key} binary occupancy differs')
+            errors.append(f'{key} occupancy labels differ')
     result = dict(passed=not errors, errors=errors, frames=frames, timestamps=ids,
                   epoch=meta['epoch'], pairs=pairs, **{'boxes' if task=='det' else 'voxels': count})
+    if n == 18:
+        result.update(occ_mode='semantic', mask=meta['occ_mask'])
     if args.labels:
-        result['metrics'] = {name: report_metrics(task, c) for name, c in totals.items()}
+        summarize = metrics if task == 'det' else occ_summary
+        result['metrics'] = {name: summarize(c) for name, c in totals.items()}
         if task == 'det':
-            if len({c['matches'] for c in totals.values()}) != 1:
+            if not mixed and len({c['matches'] for c in totals.values()}) != 1:
                 errors.append('Ground truth match counts differ')
             for name, predictions in records.items():
                 report = score_records(truth, predictions, meta['classes'], meta['pc_range'],
                                        meta.get('single_class', False))
-                write_json(path / name / 'eval_predictions.json', predictions)
-                write_json(path / name / 'nuscenes_metrics.json', report)
+                folder = path / ('scores/' + name if mixed else name)
+                write_json(folder / 'eval_predictions.json', predictions)
+                write_json(folder / 'nuscenes_metrics.json', report)
                 result['metrics'][name].update(summary(report))
             for x, y in PAIRS:
                 delta = {}
@@ -193,7 +232,7 @@ def validate(args, task):
                         continue
                     require(a is not None and b is not None, f'{x} vs {y}: incompatible {key}')
                     delta[key] = abs(a - b)
-                    if delta[key] > LIMITS['metric']:
+                    if not mixed and delta[key] > LIMITS['metric']:
                         errors.append(f'{x} vs {y}: {key} differs beyond tolerance')
                 pairs[f'{x}_vs_{y}']['metric_abs'] = delta
             result['passed'] = not errors

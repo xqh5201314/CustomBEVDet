@@ -1,6 +1,7 @@
 """Run the actual model.onnx through ONNX Runtime with no TensorRT provider."""
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,10 @@ import onnxruntime as ort
 def run(directory, source):
     meta = json.loads((directory / 'model.json').read_text())
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 4
+    opts.intra_op_num_threads = int(os.environ.get('BEV_ORT_THREADS', '4'))
+    if opts.intra_op_num_threads < 1:
+        raise ValueError('BEV_ORT_THREADS must be positive')
+    print('ONNX Runtime intra-op threads', opts.intra_op_num_threads)
     sess = ort.InferenceSession(str(directory / 'model.onnx'), sess_options=opts,
                                 providers=['CPUExecutionProvider'])
     dest = directory / 'onnx'

@@ -64,13 +64,16 @@
     const frame=el('frame'), range=el('step')
     const [rows,cols]=data.size, [x0,y0,,x1,y1]=data.bounds
     const epochs=[...data.best]
-    let mode=0, volume=null
+    const three=!!data.three, only=!data.det.length
+    let mode=only||three?1:0, volume=null
+    el('det').hidden=only
+    if(three) el('occ').textContent='三分类 OCC'
     const z=el('z'), dz=(data.bounds[5]-data.bounds[2])/data.nz
     for(let i=data.nz-1;i>=0;i--){
       const lo=data.bounds[2]+i*dz
       z.add(new Option(lo.toFixed(2)+' 至 '+(lo+dz).toFixed(2)+' m',i))
     }
-    const percent=x=>x==null?'无预测':(100*x).toFixed(2)+'%'
+    const percent=x=>!Number.isFinite(x)?'无有效数据':(100*x).toFixed(2)+'%'
     const bits=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
     const test=(a,i)=>a[i>>3] & (128>>(i&7))
     data.frames.forEach((f,i)=>{
@@ -104,12 +107,14 @@
       c.globalAlpha=1
       const slice=mode && volume && Number(z.value)>=0
       const known=slice?layer(0):bits(f.known), surface=slice?layer(1):bits(f.surface)
-      const cells=truth||!mode?surface:(slice?layer(epoch+2):bits(f.occ[epoch][0]))
+      const field=truth?1:1+(epoch+1)*(three?2:1)
+      const cells=truth||!mode?surface:(slice?layer(field):bits(f.occ[epoch][0]))
+      const obstacles=mode&&three?(slice?layer(field+1):bits(truth?f.obstacle:f.occ[epoch][3])):null
       const dx=(x1-x0)*sc/cols, dy=(y1-y0)*sc/rows
       for(let i=0;i<rows*cols;i++){
         const j=slice ? Math.floor(i/cols)*Math.ceil(cols/8)*8 + (i%cols) : i
         if(!test(known,j)) continue
-        c.fillStyle=mode&&test(cells,j)?(truth?target:hit):fg
+        c.fillStyle=mode&&test(cells,j)?(obstacles?(test(obstacles,j)?error:hit):(truth?target:hit)):fg
         c.globalAlpha=mode ? (test(cells,j) ? .94 : .16) : (test(surface,j) ? .20 : .035)
         c.fillRect(px(x0)+(i%cols)*dx,py(y0)-(1+Math.floor(i/cols))*dy,dx+.25,dy+.25)
       }
@@ -154,17 +159,28 @@
       el('occ').setAttribute('aria-pressed',String(!!mode))
       el('det').setAttribute('aria-pressed',String(!mode))
       el('epoch').textContent='第 '+(e+1)+' / '+list.length+' 轮'
-      el('best').textContent='验证损失最低 · 第 '+data.best[mode]+' 轮'
+      el('best').textContent=(mode&&three?'验证 mIoU 最高':'验证损失最低')+' · 第 '+data.best[mode]+' 轮'
       el('best').setAttribute('aria-pressed',String(e+1===data.best[mode]))
       const n=f.det[Math.min(e,f.det.length-1)]
       const pair=f.occ[Math.min(e,f.occ.length-1)]
       el('truth').textContent=mode?'激光回波监督':'标注 · '+f.gt.length+' 个目标'
-      el('pred').textContent=mode?'预测 · 本帧 IoU '+percent(pair[1]/pair[2]):'预测 '+n.length+' 个 · 命中 '+n.filter(b=>b[5]).length+' 个'
+      el('pred').textContent=mode?'预测 · 本帧合并占用 IoU '+percent(pair[1]/pair[2]):'预测 '+n.length+' 个 · 命中 '+n.filter(b=>b[5]).length+' 个'
       el('gt-key').textContent=mode?'回波占用':'真值框'
       el('ok-key').textContent=mode?'预测占用':'同类命中（圆圈）'
       el('fp-key').hidden=!!mode
+      el('gt-key').parentElement.hidden=!!mode&&three
+      if(mode&&three){
+        el('ok-key').textContent='地面'
+        el('fp-key').hidden=false
+        el('fp-key').lastChild.textContent=' 障碍物'
+      }else el('fp-key').lastChild.textContent=' 误检'
       el('total').textContent='全验证集　'+(mode?'占用 IoU '+percent(summary.occupied_iou)+'　已观测 '+summary.observed.toLocaleString('zh-CN')+' 个体素':
         '精确率 '+percent(summary.precision)+'　召回率 '+percent(summary.recall)+'　命中 '+summary.matches+' / '+summary.gt)
+      if(mode&&three){
+        el('total').textContent='验证集　mIoU '+percent(summary.miou)+'　空闲 '+percent(summary.free_iou)
+          +'　地面 '+percent(summary.ground_iou)+'　障碍物 '+percent(summary.obstacle_iou)
+          +'　不含空闲的 mIoU '+percent(summary.miou_without_free)
+      }
       if(!mode && Number.isFinite(summary.mAP)){
         const key=Number.isFinite(summary.NDS)?'NDS':'NDS_custom'
         el('total').textContent+='　mAP '+summary.mAP.toPrecision(5)
@@ -173,6 +189,7 @@
       const projection=volume && Number(z.value)>=0 ? '雷达系高度切片' : '全部高度投影'
       el('note').textContent='雷达系 · 每圈 10 m · '+(mode?projection+'，灰色为空闲，未观测区域留白。IoU 始终按完整三维观测区统计。':
         '置信度 > '+data.score+'，同类中心距离 ≤ 2 m。灰色为激光回波投影。')
+      if(mode&&three) el('note').textContent+=' 合并占用把地面与障碍物视为同一类。投影时障碍物优先。'
       draw('ref',f,e,true); draw('out',f,e,false)
     }
     function change(){
@@ -184,8 +201,8 @@
     }
     function restore(value){
       const s=value && value.privateContent
-      if(s && [0,1].includes(s.mode) && Number.isInteger(s.index) && data.frames[s.index] &&
-         Array.isArray(s.epochs) && s.epochs.length===2 && s.epochs.every((v,i)=>Number.isInteger(v)&&v>=1&&v<=[data.det,data.occ][i].length)){
+      if(s && [0,1].includes(s.mode) && (!only||s.mode===1) && Number.isInteger(s.index) && data.frames[s.index] &&
+         Array.isArray(s.epochs) && s.epochs.length===2 && s.epochs.every((v,i)=>only&&!i?v===0:Number.isInteger(v)&&v>=1&&v<=[data.det,data.occ][i].length)){
         mode=s.mode; frame.value=s.index; epochs.splice(0,2,...s.epochs)
         z.value=Number.isInteger(s.height) && s.height>=0 && s.height<data.nz ? s.height : -1
       }

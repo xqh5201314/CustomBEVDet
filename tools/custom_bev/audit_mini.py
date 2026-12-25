@@ -8,7 +8,7 @@ import cv2
 import mmcv
 import numpy as np
 import torch
-from custom_bev.cloud import read_points
+from custom_bev.cloud import read_scan
 from custom_bev.dataset import LidarFrameDataset, collate, mm_boxes, public_boxes
 from custom_bev.geometry import read_box, read_json, wrap, write_json
 from custom_bev.model import detector_config
@@ -59,6 +59,27 @@ def check_source(data, nuscenes):
             np.testing.assert_allclose(inv @ calib[name]["cam2lidar"], np.eye(4), atol=1.0e-9)
             stats["images_and_calibrations"] += 1
         stats["clouds"] += 1
+        previous = lidar["prev"]
+        for sweep in f.get("sweeps", []):
+            assert f["split"] == sweep["split"] == "train"
+            assert f["scene"] == sweep["scene"]
+            old = n.get("sample_data", previous)
+            assert old["timestamp"] == sweep["timestamp"] < lidar["timestamp"]
+            assert (data / sweep["lidar"]).read_bytes() == Path(n.get_sample_data_path(previous)).read_bytes()
+            # Rebuild current -> past independently of the exporter's past -> current.
+            inverse = extr(old, True) @ ego(old, True) @ ego(lidar) @ extr(lidar)
+            np.testing.assert_allclose(inverse @ sweep["sweep2lidar"], np.eye(4), atol=1.e-9)
+            masks = read_json(data / sweep["anns"])
+            _, originals, _ = n.get_sample_data(previous)
+            assert len(masks) == len(originals)
+            for obj, b in zip(masks, originals):
+                x = read_box(obj, dtype=np.float64)
+                np.testing.assert_allclose(x[:6], np.r_[b.center, b.wlh[[1, 0, 2]]], atol=1.e-8)
+                heading = b.orientation.rotate([1, 0, 0])
+                assert abs(wrap(x[6] - np.arctan2(heading[1], heading[0]))) < 1.e-8
+            stats["history_clouds_and_poses"] += 1
+            stats["history_foreground_boxes"] += len(masks)
+            previous = old["prev"]
         converted = read_json(data / f["anns"])
         valid = []
         for b in boxes:
@@ -174,25 +195,41 @@ def check_occupancy(ds, data, folder, totals):
     # Recompute occupied endpoint indices from raw xyz and evaluation directly from saved probabilities.
     j = 0
     for i, (f, *_) in enumerate(ds.records):
-        xyz = read_points(data / f["lidar"], 5)
+        xyz, point_labels = read_scan(data / f["lidar"], 5, ds._label_path(f))
         ix = np.floor((xyz - ds.lower) / ds.step).astype(int)
         keep = ((ix >= 0) & (ix < ds.shape)).all(1) & (np.linalg.norm(xyz, axis=1) >= 1)
+        if point_labels is not None:
+            keep &= point_labels != 255
         hits = np.zeros(ds.shape[::-1], bool)
         hits[tuple(ix[keep].T[::-1])] = True
         target = ds[i]["occ"].numpy()
-        assert np.array_equal(hits, target == 1)
+        assert np.array_equal(hits, (target == 1) | (target == 2))
         totals["distinct_occupied_endpoints"] += int(hits.sum())
         if f["split"] != "val":
             continue
         snap = np.load(str(folder / "eval_voxels" / "{:06d}.npz".format(j)))
         assert int(snap["timestamp"]) == f["timestamp"]
-        pred = snap["probability"] >= 0.5
+        if ds.three:
+            prob = snap["probability"]
+            assert np.allclose(prob.sum(0), 1., atol=1e-6)
+            labels = prob.argmax(0)
+            assert np.array_equal(labels, snap["prediction"])
+            pred = labels > 0
+            for k in range(3):
+                totals[f"intersection_{k}"] += int(((target == k) & (labels == k)).sum())
+                totals[f"union_{k}"] += int((((target == k) | (labels == k)) & (target != 255)).sum())
+        else:
+            pred = snap["probability"] >= 0.5
         obs = target != 255
         totals["observed"] += int(obs.sum())
         totals["true_positive"] += int((pred & hits).sum())
         totals["union"] += int(((pred | hits) & obs).sum())
         j += 1
     m = read_json(folder / "metrics.json")
+    if ds.three:
+        for k, name in enumerate(("free", "ground", "obstacle")):
+            union = totals[f"union_{k}"]
+            assert m[name+"_iou"] == (totals[f"intersection_{k}"] / union if union else None)
     assert (
         j == 8
         and j == m["frames"]
@@ -238,6 +275,8 @@ def check_update(model, cfg, ds, task):
 def check_task(data, study, task):
     saved = torch.load(str(study / task / "best.pth"), map_location="cpu")
     cfg = mmcv.Config(saved["config"])
+    if task == "occ" and cfg.get("occ_mode") == "semantic":
+        raise ValueError("Use bash run.sh audit-occ for semantic occupancy")
     model = build_detector(detector_config(cfg))
     model.load_state_dict(saved["state_dict"])
     del saved
@@ -251,7 +290,10 @@ def check_task(data, study, task):
     ds = (
         LidarFrameDataset(**kw)
         if task == "det"
-        else RayOccupancyDataset(bev_step=cfg.bev_step, z_bins=cfg.z_bins, lidar_dim=5, **kw)
+        else RayOccupancyDataset(bev_step=cfg.bev_step, z_bins=cfg.z_bins, lidar_dim=5,
+                                 occ_mode=cfg.get('occ_mode', 'binary'),
+                                 sensor_height=cfg.get('sensor_height'),
+                                 ground_tolerance=cfg.get('ground_tolerance', .18), **kw)
     )
     totals = Counter()
 

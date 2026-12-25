@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BEV 与 OCC · 量化对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f7;color:#142a3d;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1270px;margin:auto;padding:24px}
+header{background:#10293c;color:white;border-radius:18px;padding:24px 28px}
+h1,h2,p{margin:0 0 8px}h1{font-size:clamp(24px,4vw,34px)}h2{font-size:20px}
+header p{color:#c5d8e4}header small{color:#6de6c9;letter-spacing:.12em}
+section{margin:16px 0;background:white;border:1px solid #dfe7ed;border-radius:15px;padding:20px}
+p,small{color:#496278}a{color:#086d6d}nav{display:flex;gap:16px;flex-wrap:wrap}
+.wrap{overflow:auto;max-height:550px}table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap;font-size:14px}
+td,th{padding:8px 11px;text-align:right;border-bottom:1px solid #e7eef2}
+th{color:#536d7f;font-weight:550;background:#f5f8fa;position:sticky;top:0;z-index:1}
+th:first-child,td:first-child{text-align:left}td:first-child{font-weight:570}
+tbody tr:hover,tbody tr.pick{background:#e6f6f3}tr.clickable{cursor:pointer}
+label{font-size:14px;color:#385269;display:inline-flex;gap:8px;align-items:center}
+select,input{font:inherit;padding:6px 8px;border:1px solid #b9cbd3;border-radius:7px;background:white;color:#153146;max-width:100%}
+.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.band{display:inline-block;width:105px;height:9px;background:#e7f0f3;border-radius:3px;overflow:hidden;margin-right:10px}
+.band i{display:block;background:#168a82;height:100%}
+.value{display:inline-block;min-width:68px;text-align:right}.warn{color:#a14d13}.ok{color:#147162}
+@media(max-width:650px){main{padding:10px}section,header{padding:14px}td,th{padding:7px}body{font-size:14px}}
+</style>
+</head>
+<body>
+<main>
+<header><small>CustomBEVDet　/　精度与性能</small><h1 id="heading"></h1><p id="meta"></p></header>
+<section>
+<div class="line"><h2>相同验证帧上的实测结果</h2><nav><a href="comparison.json">完整 JSON</a><a href="summary.csv">汇总 CSV</a></nav></div>
+<p id="scope"></p>
+<div class="wrap" id="mainTable"></div>
+<p>延迟包含主机输入传输、网络计算、原始输出回传，排除文件读取、几何预处理和解码。ONNX Runtime 使用 CPU，速度仅供独立参考。吞吐按平均延迟计算。</p>
+<p id="limits"></p>
+</section>
+<section>
+<div class="line"><h2>逐端误差与精度</h2><label>引擎<select id="choose"></select></label></div>
+<p id="weights"></p><div class="wrap" id="pairs"></div><p id="detail"></p>
+<div class="wrap" id="classes"></div>
+</section>
+<section id="probe">
+<div class="line"><h2>单层 INT8 敏感度</h2><nav><a href="sensitivity.csv">逐层 CSV</a><a href="policy.json">保护策略</a></nav></div>
+<p id="method"></p>
+<div class="line"><input placeholder="按模块名查找" id="search" aria-label="按模块名查找"><label>范围<select id="show"><option value="">全部</option><option value="allow">允许 INT8</option><option value="protect">保护层</option></select></label></div>
+<div class="wrap" id="layers"></div>
+</section>
+</main>
+<script type="application/json" id="data">QUANT_DATA</script>
+<script>
+const $=id=>document.getElementById(id),d=JSON.parse($('data').textContent)
+const det=d.task==='det',res=d.results,perf=d.performance
+const tr={fp32:'FP32',fp16:'FP16',int8_entropy:'INT8 Entropy2',int8_minmax:'INT8 MinMax',int8_qdq:'INT8 Q/DQ',onnx:'ONNX FP32',onnx_qdq:'ONNX Q/DQ',pth:'PyTorch FP32'}
+const states={passed:'通过',failed:'失败',review:'待评估'}
+const fmt=(v,n=3)=>v==null?'—':v.toFixed(n), pct=x=>x==null?'—':fmt(x*100,det?5:3)+'%'
+const stat=x=>x==null?'—':x.toExponential(3)
+function band(x,max,text){
+ const span=document.createElement('span'),track=document.createElement('span'),bar=document.createElement('i'),num=document.createElement('span')
+ track.className='band';num.className='value';num.textContent=text
+ bar.style.width=(100*x/(max||1))+'%';track.append(bar);span.append(track,num);return span
+}
+function table(where,header,rows){
+ const t=document.createElement('table'),head=t.createTHead().insertRow(),body=t.createTBody()
+ for(const h of header){let cell=document.createElement('th');cell.textContent=h;head.append(cell)}
+ for(const row of rows){const tr=body.insertRow();for(const value of row){let cell=tr.insertCell();cell.append(value??'—')}}
+ $(where).replaceChildren(t);return [...body.rows]
+}
+$('heading').textContent=(det?'BEV 检测':d.mode==='semantic'?'18 类语义 OCC':d.mode==='three'?'三分类 OCC':'二值 OCC')+' · 第 '+d.epoch+' 轮'
+$('meta').textContent=perf.pth.device+'　/　'+res.fp32.frames+' 帧　/　每帧预热 '+d.evaluation.warmup+' 次，计时 '+d.evaluation.repeats+' 次'
+$('scope').textContent=det?'一致率为同帧、同类、XY 距离小于 0.5 米的一对一匹配 F1。mAP 与 NDS 对照数据集标注计算。':
+ '一致率按与 PTH 输出相同的类别计数，'+(d.evaluation.labels?'仅统计有效标注区域。':'统计所有体素。')+'合并占用 IoU 与语义得分按数据集混淆矩阵计算。'
+$('limits').textContent='FP32 使用严格对齐检查。'+(d.limits.max_drop==null&&d.limits.min_agreement==null?'低精度未设置验收阈值，待评估表示只报告差异。':'最大任务指标下降 '+pct(d.limits.max_drop)+'，最低类别或框一致率 '+pct(d.limits.min_agreement)+'。')
+const keys=Object.keys(perf),highest=Math.max(...keys.filter(k=>res[k]).map(k=>perf[k].p50_ms))
+const mainRows=table('mainTable',['运行端','设备','P50 ms','P95 ms','帧 / 秒','一致率',...(det?['mAP','NDS','自定义 NDS']:['mIoU','占用 IoU']),'引擎 MiB','验收'],keys.map(k=>{
+ const p=perf[k],r=res[k]||res[k==='onnx_qdq'?'int8_qdq':'fp32'],src=res[k]?'engine':k==='pth'?'pth':'onnx'
+ const m=r.metrics?.[src]||{},pair=r.pairs.pth_vs_onnx
+ const match=src==='engine'?r.agreement:src==='pth'?1:pair.observed_agreement??pair.agreement
+ return [tr[k],p.device==='CPU'?'CPU':'GPU',res[k]?band(p.p50_ms,highest,fmt(p.p50_ms)):fmt(p.p50_ms),fmt(p.p95_ms),fmt(p.fps,1),pct(match),
+ ...(det?[pct(m.mAP),pct(m.NDS),pct(m.NDS_custom)]:[pct(m.miou),pct(m.occupied_iou)]),res[k]?fmt(r.engine_bytes/1048576,1):'—',res[k]?states[r.status]:'—']
+}))
+for(const k of Object.keys(res)){$('choose').add(new Option(tr[k],k));const row=mainRows[keys.indexOf(k)];row.className='clickable';row.onclick=()=>{$('choose').value=k;select()}}
+function select(){
+ const k=$('choose').value,r=res[k],w=r.weights
+ mainRows.forEach((row,i)=>row.classList.toggle('pick',keys[i]===k))
+ $('weights').textContent='实际卷积权重　INT8 '+(w.Int8||0)+'　FP16 '+(w.Half||0)+'　FP32 '+(w.Float||0)+'　/　对照图 '+r.onnx
+ const rows=[]
+ for(const [key,v] of Object.entries(r.pairs)){
+  for(const name in v.max_abs) rows.push([key.replace('_vs_',' ↔ '),name,stat(v.max_abs[name]),stat(v.mae[name]),pct(v.agreement),det?v.matched+' / '+v.reference:pct(v.observed_agreement)])
+ }
+ table('pairs',['端间对照','输出张量','最大绝对误差','平均绝对误差',det?'框匹配 F1':'全体素一致率',det?'匹配数 / 参考数':'有效体素一致率'],rows)
+ $('detail').textContent=r.errors.length?r.errors.join(' · '):'以下指标使用同一份真值。空白表示该指标无有效样本或没有标注。'
+ const m=r.metrics||{},names=det?['mAP','NDS','NDS_custom','mATE','mASE','mAOE','mAVE','mAAE']:m.pth?.class_names||['occupied_iou']
+ table('classes',['指标或类别 IoU','PTH','ONNX','TensorRT'],names.map(name=>[name,...['pth','onnx','engine'].map(src=>{
+   const value=m[src]?.class_iou?.[name]??m[src]?.[name]
+   return det&&name.startsWith('mA')&&name!=='mAP'?fmt(value,5):pct(value)
+ })]))
+}
+$('choose').onchange=select;$('choose').value=Object.keys(res).pop();select()
+if(!d.sensitivity){$('probe').hidden=true}else{
+ const s=d.sensitivity
+ $('method').textContent='用 '+s.calibration_frames+' 帧训练数据统计激活范围，选 '+s.frames.length+' 帧逐层单独模拟 W8A8。按原始输出相对 L2 误差排序。扰动指标为'+(det?'热图 sigmoid 平均绝对误差。':'全体素类别变化比例。')+'实际引擎精度以上方验收为准。'
+ const names={manual:'手动保护',default:'结构保护',sensitivity:'高敏感度保护','':'允许 INT8'}
+ function filter(){
+  const select=$('show').value
+  const layers=s.layers.filter(l=>l.name.includes($('search').value.trim())&&(!select||!!l.protection===(select==='protect')))
+  table('layers',['卷积模块','相对 L2','最大误差','扰动','输入绝对峰值','策略'],layers.map(l=>[l.name,band(l.relative_l2,s.layers[0].relative_l2,fmt(l.relative_l2,5)),stat(l.max_abs),det?stat(l.decision_drift):pct(l.decision_drift),fmt(l.activation_max),names[l.protection]]))
+ }
+ $('search').oninput=filter;$('show').onchange=filter;filter()
+}
+</script>
+</body></html>

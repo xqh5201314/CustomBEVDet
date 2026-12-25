@@ -8,6 +8,7 @@ from .dataset import public_boxes
 from .detection_metrics import score_dataset
 from .evaluate import match, metrics, objects
 from .geometry import write_json
+from .occ_metrics import confusion, decode_occupancy, occ_summary
 
 
 class ValidationRecorder:
@@ -18,6 +19,7 @@ class ValidationRecorder:
         self.supervised = supervised
         self.counts = Counter()
         self.frames = []
+        self.occ_matrix = None
 
     @torch.no_grad()
     def update(self, model, batch):
@@ -33,15 +35,12 @@ class ValidationRecorder:
             if 'occ' in batch:
                 target = batch['occ'][i].cpu().numpy()
                 score = result.cpu().numpy()
-                if not np.isfinite(score).all():
-                    raise FloatingPointError('Non-finite occupancy score')
-                pred = (score >= 0.5).astype(np.uint8)
+                pred = decode_occupancy(score)
+                if self.occ_matrix is None:
+                    n = score.shape[0] if score.ndim == 4 else 2
+                    self.occ_matrix = np.zeros((n, n), np.int64)
+                self.occ_matrix += confusion(target, pred, len(self.occ_matrix))
                 pred[target == 255] = 255
-                self.counts.update(
-                    tp=int(((pred == 1) & (target == 1)).sum()),
-                    fp=int(((pred == 1) & (target == 0)).sum()),
-                    fn=int(((pred == 0) & (target == 1)).sum()),
-                    observed=int((target != 255).sum()))
                 self.frames.append((meta['timestamp'], pred, target))
             else:
                 boxes = public_boxes(result['boxes_3d'])
@@ -60,11 +59,10 @@ class ValidationRecorder:
     def save(self):
         if len(self.frames) != len(self.dataset):
             raise ValueError('Incomplete validation pass')
-        if 'observed' in self.counts:
+        if self.occ_matrix is not None:
             stamp, pred, target = zip(*self.frames)
             np.savez_compressed(str(self.base) + '.npz', timestamp=stamp, pred=pred, target=target)
-            tp, fp, fn = (self.counts[k] for k in ('tp', 'fp', 'fn'))
-            return dict(self.counts, occupied_iou=tp / max(1, tp + fp + fn))
+            return occ_summary(self.occ_matrix)
         write_json(str(self.base) + '.json', self.frames)
         report = metrics(self.counts)
         report.update(score_dataset(self.dataset, self.frames, str(self.base) + '.metrics.json'))

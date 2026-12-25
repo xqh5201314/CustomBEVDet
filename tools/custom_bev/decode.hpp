@@ -68,16 +68,44 @@ inline vector<Box> decode(const Outputs& out, const Node& meta) {
     return kept;
 }
 
+inline int occChannels(const Node& meta) {
+    if (!meta["occ_mode"] || meta["occ_mode"].as<string>()=="binary") return 1;
+    if (meta["occ_mode"].as<string>()=="semantic") {
+        const vector<string> categories{
+            "others","barrier","bicycle","bus","car","construction_vehicle","motorcycle",
+            "pedestrian","traffic_cone","trailer","truck","driveable_surface","other_flat",
+            "sidewalk","terrain","manmade","vegetation","free"};
+        require(meta["occ_classes"].as<vector<string>>()==categories &&
+                meta["free_id"].as<int>()==17, "Unsupported semantic OCC class order");
+        return 18;
+    }
+    require(meta["occ_mode"].as<string>()=="three" &&
+            meta["occ_classes"].as<vector<string>>()==vector<string>{"free","ground","obstacle"},
+            "Unsupported OCC class order");
+    return 3;
+}
+
 inline void savePredictions(const Outputs& out, const Node& meta, const fs::path& dir) {
     if (meta["task"].as<string>() == "occ") {
         const auto& prob = out.at("probability");
         const auto dims = meta["dims"].as<vector<int>>();
-        require(prob.size()==size_t(dims.at(0))*dims.at(1)*dims.at(2), "Wrong occupancy volume");
-        const float threshold = meta["threshold"].as<float>();
-        vector<uint8_t> labels;
-        for (float p : prob) {
-            require(p>=0 && p<=1, "Expected an occupancy probability");
-            labels.push_back(p>=threshold);
+        const size_t cells = size_t(dims.at(0))*dims.at(1)*dims.at(2);
+        const int channels = occChannels(meta);
+        require(prob.size()==cells*channels, "Wrong occupancy volume");
+        vector<uint8_t> labels(cells);
+        for (float p : prob) require(p>=0 && p<=1, "Expected an occupancy probability");
+        if (channels==1) {
+            const float threshold = meta["threshold"].as<float>();
+            for (size_t i=0; i<cells; ++i) labels[i] = prob[i]>=threshold;
+        } else {
+            for (size_t i=0; i<cells; ++i) {
+                float sum = prob[i];
+                for (int c=1; c<channels; ++c) {
+                    sum += prob[c*cells+i];
+                    if (prob[c*cells+i] > prob[labels[i]*cells+i]) labels[i]=c;
+                }
+                require(std::abs(sum-1.f)<1.e-4f, "Invalid categorical probabilities");
+            }
         }
         dump(dir/"occupied.u8",labels);
         dump(dir/"probability.f32",prob);

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>模型精度检查</title>
+<style>
+*{box-sizing:border-box}
+body{color:#143345;background:#f1f5f7;font:15px/1.6 system-ui,"Microsoft Yahei",sans-serif;margin:0}
+main{max-width:1480px;margin:auto;padding:24px 3%}h1,h2{line-height:1.35;margin:10px 0}
+section{padding:18px 24px;margin:18px 0;background:#fff;border:1px solid #d9e3e8;border-radius:12px}
+p,summary{margin:8px 0;color:#425c6c}a{color:#006a73}table{width:100%;border-collapse:collapse;font:14px/1.6 ui-monospace,monospace;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;text-align:right;border-bottom:1px solid #e0eaee}th{background:#eaf1f4;color:#385562;position:sticky;top:0;font-family:system-ui,sans-serif}
+table :first-child{text-align:left}td:first-child{font-weight:600}tr:hover{background:#f4f8fa}
+.passed{color:#00756c}.review{color:#975404}.failed{color:#be262a;background:#fff0f1}
+.controls{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}select,input{padding:8px 10px;border-radius:6px;background:#fff;border:1px solid #b0c3cd;color:inherit;font:inherit}
+.scroll{overflow:auto;max-height:65vh}summary{cursor:pointer}
+small{color:#58707d}#status{font-size:16px;margin-left:16px}#count{align-self:center}
+</style>
+<main>
+<h1><span id="title"></span><span id="status"></span></h1>
+<p id="meta"></p>
+<section><h2>发布模型与验证集标注</h2><p id="description"></p>
+<div class="scroll" id="production"></div>
+<p>Δ 为当前模型减去 PyTorch 的原始指标差值。输出最大绝对误差基于全部验证帧。诊断偏移为抽样帧发布与诊断输出的最大相对 L2，偏移大时请以发布模型实测结果为准。</p>
+<details><summary>实际卷积权重类型与检查阈值</summary>
+<div id="engines" class="scroll"></div><p id="limits"></p></details>
+</section>
+<section><h2>逐层误差定位</h2>
+<p id="scope"></p>
+<p>中间层用同帧左侧模型的特征作为参照。卷积按折叠后的 Conv + BN 对齐。诊断引擎增加了输出，会影响融合与精度选择。请同时查看“发布与诊断输出”，确认诊断偏差。</p>
+<div class="controls">
+<select id="kind" aria-label="对比类型"><option value="layer">共有特征</option><option value="endpoint">发布与诊断输出</option><option value="rounding">Q/DQ 激活舍入</option></select>
+<select id="pair" aria-label="对比路径"></select>
+<input id="search" placeholder="搜索层名、算子、张量 ID" aria-label="搜索层">
+<select id="sort" aria-label="排序"><option value="relative_l2">相对 L2 从高到低</option><option value="order">按前向顺序</option><option value="max_abs">最大绝对误差</option><option value="cosine">余弦从低到高</option><option value="mae">平均绝对误差</option></select>
+<span id="count"></span>
+</div>
+<div class="scroll" id="layers"></div>
+<p>相对 L2、最大绝对误差取各自最大值，余弦和 SQNR 取最小值，MAE 为逐帧均值。最差帧按相对 L2 选择，帧号从 0 开始。信号或误差能量为零时 SQNR 显示为 —。</p>
+<small>误差包含前面各层的累积影响。Q/DQ 页只比较同一个 ONNX 量化图内的激活量化前后，排除权重、常量和形状计算。待复核表示尚未指定完整的验收阈值。</small>
+</section>
+<p><a href="production.csv">标注评分 CSV</a>　<a href="layers.csv">逐层数据 CSV</a>　<a href="production.json">发布端明细</a>　<a href="frames.json">逐帧数据</a>　<a href="mapping.json">张量映射</a>　<a href="audit.json">汇总 JSON</a></p>
+</main>
+<script>
+const d=__DATA__;
+const $=id=>document.getElementById(id), occ=d.task==='occ';
+const state={review:'待复核',passed:'通过',failed:'未通过'};
+const num=v=>v==null?'—':v===0?'0':Math.abs(v)<.001?v.toExponential(3):v.toFixed(6);
+const pct=v=>v==null?'—':(100*v).toFixed(5)+'%';
+const add=(el,tag,s)=>{const item=document.createElement(tag);item.textContent=s;el.append(item);return item};
+function table(id,head,data){
+ const wrap=$(id);wrap.textContent='';
+ const t=add(wrap,'table',''),h=t.createTHead().insertRow();
+ for(let label of head)add(h,'th',label);
+ const b=t.createTBody();
+ for(let row of data){
+  const tr=b.insertRow();
+  for(let field of row){
+   const status=Object.hasOwn(state,field);
+   const td=add(tr,'td',status?state[field]:field);
+   if(status)td.className=field;
+  }
+ }
+ wrap.scrollTop=0;
+}
+$('title').textContent=(occ?'OCC 占用预测':'BEV 目标检测')+' · 模型精度检查';
+$('status').textContent=state[d.status];$('status').className=d.status;
+$('meta').textContent=d.config.weights+'  /  epoch '+d.epoch+'  /  '+d.split+' 集 '+d.frames+' 帧  /  逐层 '+d.layer_frames.length+' 帧';
+$('description').textContent=occ?'一致率按 '+d.observed+' 个有效体素计算，忽略未标注区域。掩码为 '+(d.mask||'有效标签')+'。':'一致率为与 PyTorch 结果的同类框匹配 F1，中心点平面距离小于 0.5 m。mAP 和 NDS 根据标注计算。';
+const metrics=(occ?['miou','occupied_iou']:['mAP','NDS','NDS_custom']).filter(m=>d.production.some(r=>r[m]!=null));
+table('production',['模型',...metrics,...metrics.map(m=>'Δ '+m),'一致率','输出最大绝对误差','诊断偏移','状态'],d.production.map(r=>[r.model,...metrics.map(m=>pct(r[m])),...metrics.map(m=>num(r['delta_'+m])),pct(r.agreement),num(r.max_abs),num(r.diagnostic_rel_l2),r.status]));
+const counts=w=>Object.entries(w).map(([k,v])=>k+' × '+v).join(' · ');
+table('engines',['模式','发布引擎','诊断引擎'],Object.entries(d.engines).map(([k,v])=>[k,counts(v.release_weights),counts(v.diagnostic_weights)]));
+$('limits').textContent=Object.entries(d.thresholds).map(([k,v])=>k+' '+(v??'未设')).join('　');
+$('scope').textContent='抽取第 '+d.layer_frames.join('、')+' 帧，共 '+d.activations+' 个共有特征节点，包含 '+d.ops.Conv+' 个卷积。';
+function refresh(){
+ const values=[...new Set(d.layers.filter(r=>r.kind===$('kind').value).map(r=>r.pair))];
+ $('pair').textContent='';
+ for(let k of values)add($('pair'),'option',k);
+ if(values.includes('pth vs int8_qdq'))$('pair').value='pth vs int8_qdq';
+ render();
+}
+function render(){
+ const query=$('search').value.trim().toLowerCase(), field=$('sort').value;
+ const filtered=d.layers.filter(r=>r.kind===$('kind').value&&r.pair===$('pair').value&&[r.name,r.op,r.tensor].join(' ').toLowerCase().includes(query));
+ filtered.sort((a,b)=>(['order','cosine'].includes(field)?1:-1)*(a[field]-b[field]));
+ $('count').textContent=filtered.length+' 个节点';
+ table('layers',['层名','序号','算子','张量','相对 L2','余弦','最大绝对误差','MAE','权重 (发布 → 诊断)','SQNR (dB)','最差帧','形状','状态'],filtered.map(r=>[r.name,r.order,r.op,r.tensor,num(r.relative_l2),num(r.cosine),num(r.max_abs),num(r.mae),r.release_weight||r.diagnostic_weight?(r.release_weight||'?')+' → '+(r.diagnostic_weight||'?'):'—',num(r.sqnr_db),r.worst_frame,r.shape,r.status]));
+}
+if(!d.layers.some(r=>r.kind==='rounding'))$('kind').querySelector('[value="rounding"]').remove();
+$('kind').onchange=refresh;$('pair').onchange=render;$('sort').onchange=render;$('search').oninput=render;
+refresh();
+</script></html>

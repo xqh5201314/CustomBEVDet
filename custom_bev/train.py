@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import mmcv
+import numpy as np
 import torch
 from mmcv.runner import build_optimizer
 from mmdet3d.models import build_detector
@@ -13,13 +14,17 @@ from torch.utils.data import DataLoader
 
 from .dataset import collate, to_device
 from .geometry import write_json
-from .model import detector_config
+from .model import detector_config, validation_precision
 
 
-def loader(dataset, cfg, training=False):
-    return DataLoader(dataset, batch_size=cfg.batch_size, shuffle=training,
+def seed_worker(worker_id):
+    np.random.seed(torch.initial_seed() % 2**32)
+
+
+def loader(dataset, cfg, training=False, batch_size=None):
+    return DataLoader(dataset, batch_size=batch_size or cfg.batch_size, shuffle=training,
                       collate_fn=collate, num_workers=cfg.workers,
-                      persistent_workers=cfg.workers > 0)
+                      persistent_workers=cfg.workers > 0, worker_init_fn=seed_worker)
 
 
 def init_model(model, cfg):
@@ -110,7 +115,8 @@ def train(cfg, train_set, val_set, work, device, checkpoint):
         if supervised != checkpoint['supervised']:
             raise ValueError('Resume requires the same yaw and velocity supervision')
     train_batches = loader(train_set, cfg, training=True)
-    val_batches = loader(val_set, cfg) if len(val_set) else None
+    categorical = cfg.get('task') == 'occ' and cfg.get('occ_mode') in ('three','semantic')
+    val_batches = loader(val_set, cfg, batch_size=1 if categorical else None) if len(val_set) else None
     if val_batches is None:
         print('No val frames. Training only.')
     print(f'parameters={sum(p.numel() for p in model.parameters()):,} '
@@ -124,7 +130,8 @@ def train(cfg, train_set, val_set, work, device, checkpoint):
             if cfg.get('record_val', False):
                 from .record import ValidationRecorder
                 recorder = ValidationRecorder(work, epoch, val_set, supervised)
-            record['val'] = run_epoch(model, val_batches, device, cfg, epoch, recorder=recorder)
+            with validation_precision(categorical):
+                record['val'] = run_epoch(model, val_batches, device, cfg, epoch, recorder=recorder)
             if recorder is not None:
                 record['metrics'] = recorder.save()
         record['seconds'] = round(time.monotonic() - start, 2)
@@ -139,6 +146,11 @@ def train(cfg, train_set, val_set, work, device, checkpoint):
                 r['val']['loss'] for r in history if 'val' in r):
             save_weights(work, 'best.pth', {k: v for k, v in state.items() if k != 'optimizer'})
             print(f'Saved {work / "best.pth"}')
+        miou = record.get('metrics', {}).get('miou')
+        if miou is not None and miou == max(
+                r['metrics']['miou'] for r in history if r.get('metrics', {}).get('miou') is not None):
+            save_weights(work, 'best_miou.pth', {k: v for k, v in state.items() if k != 'optimizer'})
+            print(f'Saved {work / "best_miou.pth"}')
         save_weights(work, 'latest.pth', state)
         write_json(work / 'history.json', history)
         print(f'Saved {work / "latest.pth"}')

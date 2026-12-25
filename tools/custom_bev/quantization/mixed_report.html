@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>混合精度搜索</title>
+<style>
+:root{--ink:#183244;--dim:#536574;--teal:#007366;--line:#d9e2e9;--red:#ab3d1d}
+*{box-sizing:border-box}body{font:15px/1.6 system-ui,"Microsoft Yahei",sans-serif;color:var(--ink);background:#f3f6f9;margin:0}
+main{max-width:1500px;margin:auto;padding:28px 3%}h1,h2,h3,p{margin:0 0 10px}h1{font-size:28px}h2{font-size:20px}h3{font-size:17px}
+section,.card{background:white;padding:20px 24px;border:1px solid var(--line);border-radius:12px;margin:16px 0;min-width:0}
+.deck{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}.card{margin:0}.card b{display:block;font-size:23px;line-height:1.6}
+p,.muted,.card span{color:var(--dim)}.card:first-child{border-left:5px solid var(--teal)}.ok,a{color:var(--teal)}.bad{color:var(--red)}
+a{font-weight:550;text-decoration:underline;text-underline-offset:3px}a:hover{color:#224aba}
+.wrap{overflow:auto;max-height:56vh}table{width:100%;border-collapse:collapse;white-space:nowrap;font:14px/1.65 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:8px 10px;border-bottom:1px solid #e1e8ed}th{background:#eef4f7;position:sticky;top:0;font:600 14px/1.5 system-ui,sans-serif}
+th:first-child,td:first-child{text-align:left}#trials tbody tr{cursor:pointer}#trials tbody tr:hover,tbody tr:focus{background:#eef6ff}tr.pick{background:#dff6ef}
+select{padding:7px 14px;border-radius:6px;border:1px solid #bccad3;font-size:15px;color:var(--ink);background:white}
+#focus{border-left:4px solid #bfd4da;background:#f6fafc;padding:16px;margin:14px 0;overflow-wrap:anywhere}#focus code{display:inline-block;margin:3px;padding:2px 6px;background:#e4edf2;border-radius:4px}
+.bar{height:9px;width:86px;border-radius:4px;background:#ecf1f4;display:inline-block;margin-right:10px;vertical-align:middle}.bar i{display:block;height:100%;border-radius:4px;background:#6390bd}
+.pick .bar i{background:var(--teal)}#links a{display:inline-block;margin-right:18px}.small{font-size:13px}
+#trade{display:block;width:100%;max-width:1010px;height:auto;margin:0 auto}svg text{font:13px system-ui;fill:var(--ink)}svg circle{cursor:pointer;stroke:#fff;stroke-width:1.5}
+svg circle:hover,svg circle:focus{stroke:var(--ink);stroke-width:3}.key{display:inline-block;margin-right:16px;font-weight:600}
+</style>
+<main>
+<h1 id="title"></h1>
+<p id="intro"></p>
+<div class="deck" id="cards"></div>
+<p id="links"></p>
+<section>
+<h2>发布模型与验证集标注</h2>
+<div class="wrap" id="baseline"></div>
+<p class="small" id="bounds"></p>
+</section>
+<section><h2>候选引擎对比</h2>
+<p id="method"></p>
+<div class="wrap"><svg id="trade" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 294" role="group" aria-label="各方案的延迟与预测一致率"></svg></div>
+<p class="small"><span class="key ok">● 达标</span><span class="key bad">● 未达标</span><span class="key" style="color:#2353b1">● 选中</span>虚线为预测一致率门限。GT 下降超过门限的候选也会被淘汰。</p>
+<label>筛选 <select id="filter"><option value="all">全部方案</option><option value="ok">符合门限</option></select></label>
+<label>排序 <select id="sort"><option value="speed">延迟升序</option><option value="order">回退顺序</option><option value="agreement">一致率降序</option></select></label>
+<div class="wrap" id="trials"></div>
+<p class="small">INT8 和 FP16 列分别为引擎检查器匹配到的原始卷积名称数。回退数为相对原策略新增的 FP16 保护数。选择一行查看该次构建。</p>
+<div id="focus"></div>
+</section>
+<section>
+<h2>敏感层回退顺序</h2>
+<p>只考虑源发布引擎实际使用 INT8 的卷积。按训练数据的单层扰动误差和验证数据的逐层相对 L2 排名综合排序。诊断输出发生偏移或卷积精度改变时，降低逐层信号的权重。</p>
+<select id="family" aria-label="选择精度方案"></select>
+<div class="wrap" id="ranking"></div>
+</section>
+<p>验证集参与了方案选择。上线前需另用独立数据复验精度和目标硬件上的延迟。</p>
+</main>
+<script>
+const d=__DATA__;
+const $=id=>document.getElementById(id),occ=d.task==='occ',obj=d.objective,best=d.results.find(r=>r.id===d.winner);
+const pct=v=>v==null?'—':(100*v).toFixed(5)+'%', ms=v=>v.toFixed(3), fmt=v=>v==null?'—':v.toFixed(5);
+function el(parent,tag,s,cls){const e=document.createElement(tag);e.textContent=s;if(cls)e.className=cls;parent.append(e);return e}
+function link(parent,title,href){el(parent,'a',title).href=href}
+function card(title,value,extra){const c=el($('cards'),'div','','card');el(c,'span',title);el(c,'b',value);el(c,'span',extra)}
+function table(id,labels,rows,handler){
+ const target=$(id);target.textContent=''; const t=el(target,'table',''),h=t.createTHead().insertRow();
+ for(const l of labels)el(h,'th',l);
+ const b=t.createTBody();
+ for(const values of rows){
+  const tr=b.insertRow();
+  for(const value of values){
+   const cell=el(tr,'td','');
+   if(typeof value==='function')value(cell);else cell.textContent=value;
+  }
+  if(values[0]===d.winner)tr.className='pick';
+  if(handler){tr.tabIndex=0;tr.onclick=()=>handler(values[0]);tr.onkeydown=e=>{if(e.key==='Enter')tr.click()}}
+ }
+}
+const keys=(occ?['miou','occupied_iou']:['mAP','NDS','NDS_custom']).filter(k=>d.reference[k]!=null);
+const metrics=g=>keys.map(k=>pct(g[k]));
+const t=d.thresholds;
+$('title').textContent=(occ?'OCC 占用预测':'BEV 目标检测')+' · INT8 / FP16 混合精度搜索';
+$('intro').textContent=d.device+' · '+d.frames+' 帧带标注验证数据 · 按 '+obj+' 选择当前候选中的最快达标方案';
+card('搜索结果',best?best.id:'没有达标方案',d.results.filter(r=>r.status==='passed').length+' / '+d.results.length+' 组达到门限');
+if(best){
+ card('实测 '+obj,ms(best.latency[obj])+' ms',best.latency.samples+' 个计时样本');
+ card('与 PyTorch 一致率',pct(best.agreement),occ?'仅统计有标注体素':'同类框中心距离小于 0.5 m 的匹配 F1');
+ const base=d.baselines.fp16||d.baselines.fp32;
+ card('相对 '+(d.baselines.fp16?'FP16':'FP32')+' 的速度比',(base.latency[obj]/best.latency[obj]).toFixed(3)+' ×','基线 '+ms(base.latency[obj])+' ms');
+ link($('links'),'部署包',d.deployment.package);link($('links'),'选中策略',d.deployment.policy);link($('links'),'选中引擎',d.deployment.engine);
+}
+for(const [name,file] of [['对比表','summary.csv'],['排名','ranking.csv'],['搜索记录','search.json'],['计时记录','timings.json']])link($('links'),name,file);
+const refs=[['PyTorch FP32',...metrics(d.reference),'100%','—','—']];
+for(const [m,v] of Object.entries(d.baselines))refs.push([m,...metrics(v.gt),pct(v.agreement),ms(v.latency.p50_ms),ms(v.latency.p95_ms)]);
+if(best)refs.push([best.id,...metrics(best.gt),pct(best.agreement),ms(best.latency.p50_ms),ms(best.latency.p95_ms)]);
+table('baseline',['模型',...keys,'一致率','P50 (ms)','P95 (ms)'],refs);
+$('bounds').textContent='每个有效 GT 指标最多下降 '+(100*t.max_drop).toFixed(3)+' 个百分点，至少保留原值的 '+pct(t.min_retention)+'。预测一致率至少为 '+pct(t.min_agreement)+'。';
+$('method').textContent='每帧预热 '+d.warmup+' 次后计时 '+d.repeats+' 次。符合门限的引擎额外交替复测 '+d.rounds+' 轮，按复测样本排名。淘汰项展示首次测速。耗时包括输入上传、网络执行和输出回传，排除图像解码、后处理和写盘。';
+function focus(id){
+ const r=d.results.find(v=>v.id===id),box=$('focus');box.textContent='';
+ el(box,'h3',r.id+' · '+(r.status==='passed'?'已达标':'已淘汰'),r.status==='passed'?'ok':'bad');
+ if(r.timing_sources)el(box,'p','相同引擎合并计时 · '+r.timing_sources.join('、')+' · '+r.latency.samples+' 次。该策略单独复测的 P50 为 '+ms(r.individual_latency.p50_ms)+' ms。');
+ if(r.errors.length)el(box,'p',r.errors.join(' / '),'bad');
+ el(box,'p',keys.map(k=>'Δ '+k+'  '+((r.delta[k]||0)*100).toFixed(6)+' 个百分点').join('　'));
+ const prefix='trials/'+r.id+'/';
+ link(box,'精度明细',prefix+r.mode+'/'+d.task+'/alignment.json');el(box,'span','　');link(box,'实际卷积精度和融合名称',prefix+'precision.json');
+ const p=el(box,'p',r.fallback.length?'新增 FP16 保护层':'保留原始策略，重新构建发布引擎');
+ for(const n of r.fallback)el(p,'code',n);
+}
+const max=Math.max(...d.results.map(r=>r.latency[obj]));
+function plot(rows){
+ const svg=$('trade');svg.textContent='';
+ if(!rows.length)return;
+ function shape(tag,attrs,text){
+  const item=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [k,v] of Object.entries(attrs))item.setAttribute(k,v);
+  if(text)item.textContent=text;
+  svg.append(item);return item;
+ }
+ const xs=d.results.map(r=>r.latency[obj]),ys=d.results.map(r=>r.agreement??0);
+ const low=Math.min(...xs)-.25,high=Math.max(...xs)+.25,base=Math.max(0,Math.min(...ys,t.min_agreement)-.02);
+ const x=v=>84+812*(v-low)/(high-low),y=v=>240-204*(v-base)/(1-base);
+ for(let i=0;i<=4;i++){
+  const a=base+(1-base)*i/4,lat=low+(high-low)*i/4;
+  shape('line',{x1:84,x2:896,y1:y(a),y2:y(a),stroke:'#d9e2e9'});
+  shape('text',{x:74,y:y(a)+4,'text-anchor':'end'},(a*100).toFixed(1)+'%');
+  shape('text',{x:x(lat),y:258,'text-anchor':'middle'},lat.toFixed(2));
+ }
+ shape('text',{x:84,y:19},'预测一致率 ↑');
+ shape('text',{x:490,y:284,'text-anchor':'middle'},'← 延迟越低越好 ('+obj+')');
+ shape('line',{x1:84,x2:896,y1:y(t.min_agreement),y2:y(t.min_agreement),stroke:'#946920','stroke-dasharray':'6 4'});
+ const hint=shape('text',{x:895,y:19,'text-anchor':'end'},'选择数据点查看策略');
+ for(const r of [...rows].sort((a,b)=>Number(a.id===d.winner)-Number(b.id===d.winner))){
+  if(r.agreement==null)continue;
+  const selected=r.id===d.winner;
+  const circle=shape('circle',{cx:x(r.latency[obj]),cy:y(r.agreement),r:selected?8:6,
+   fill:selected?'#2353b1':r.status==='passed'?'#007366':'#ab3d1d',tabindex:0,'aria-label':r.id});
+  circle.onfocus=circle.onmouseenter=()=>{hint.textContent=r.id+' · '+ms(r.latency[obj])+' ms · '+pct(r.agreement)};
+  circle.onclick=()=>{focus(r.id);$('focus').scrollIntoView({block:'nearest'})};
+  circle.onkeydown=e=>{if(e.key==='Enter')circle.onclick()};
+ }
+}
+function render(){
+ const f=$('filter').value,sort=$('sort').value;
+ const rows=d.results.filter(r=>f==='all'||f===r.mode||(f==='ok'&&r.status==='passed'));
+ plot(rows);
+ if(sort==='speed')rows.sort((a,b)=>a.latency[obj]-b.latency[obj]);
+ if(sort==='agreement')rows.sort((a,b)=>b.agreement-a.agreement);
+ table('trials',['方案','回退数','INT8','FP16',...keys,'一致率','P50 (ms)','P95 (ms)',obj,'结论'],rows.map(r=>[r.id,r.fallback.length,r.int8,r.half,...metrics(r.gt),pct(r.agreement),ms(r.latency.p50_ms),ms(r.latency.p95_ms),cell=>{const bar=el(cell,'span','','bar');el(bar,'i','').style.width=(100*r.latency[obj]/max)+'%';el(cell,'span',ms(r.latency[obj]))},cell=>el(cell,'b',r.id===d.winner?'选中':r.status==='passed'?'达标':'淘汰',r.status==='passed'?'ok':'bad')]),focus);
+ if(rows.length)focus(rows.includes(best)?best.id:rows[0].id);else $('focus').textContent='当前没有匹配的方案';
+}
+function order(){
+ const items=d.orders[$('family').value];
+ table('ranking',['卷积名称','顺序','综合分','单层扰动 L2','特征 L2','特征权重','诊断权重类型'],items.map((r,i)=>[r.name,i+1,fmt(r.score),fmt(r.probe_l2),fmt(r.layer_l2),fmt(r.effective_layer_weight),r.diagnostic_weight]));
+}
+for(const name of Object.keys(d.orders)){el($('family'),'option',name).value=name;el($('filter'),'option',name).value=name}
+$('filter').onchange=render;$('sort').onchange=render;$('family').onchange=order;render();order();
+</script></html>

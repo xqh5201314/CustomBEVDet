@@ -32,6 +32,7 @@ __global__ void bev_pool_v2_kernel(int c, int n_intervals,
   if (index >= n_intervals) return;
   int interval_start = __ldg(interval_starts + index);
   int interval_length = __ldg(interval_lengths + index);
+  if (interval_length == 0) return;  // Ignore padded intervals during calibration.
   float psum = 0.0f;
   for (int i = 0; i < interval_length; i++) {
     int pos = interval_start + i;
@@ -58,6 +59,7 @@ __global__ void bev_pool_v2_kernel_f32x2(int c2, int n_intervals,
   if (index >= n_intervals) return;
   int interval_start = __ldg(interval_starts + index);
   int interval_length = __ldg(interval_lengths + index);
+  if (interval_length == 0) return;  // Ignore padded intervals during calibration.
   float psum0 = 0.0f;
   float psum1 = 0.0f;
   for (int i = 0; i < interval_length; i++) {
@@ -88,6 +90,7 @@ __global__ void bev_pool_v2_kernel_fp16x2(int c2, int n_intervals,
   if (index >= n_intervals) return;
   int interval_start = __ldg(interval_starts + index);
   int interval_length = __ldg(interval_lengths + index);
+  if (interval_length == 0) return;  // Ignore padded intervals during calibration.
   float psum0 = 0.0f;
   float psum1 = 0.0f;
   for (int i = 0; i < interval_length; i++) {
@@ -117,6 +120,7 @@ __global__ void bev_pool_v2_kernel_fp16(int c, int n_intervals,
   if (index >= n_intervals) return;
   int interval_start = __ldg(interval_starts + index);
   int interval_length = __ldg(interval_lengths + index);
+  if (interval_length == 0) return;  // Ignore padded intervals during calibration.
   float psum = 0.0f;
   for (int i = 0; i < interval_length; i++) {
     int pos = interval_start + i;

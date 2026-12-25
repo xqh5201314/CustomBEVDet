@@ -37,6 +37,16 @@ def transform(record):
     return matrix
 
 
+def rigid_matrix(value, name):
+    mat = array(value, (4, 4), name)
+    rot = mat[:3, :3]
+    if (not np.allclose(mat[3], [0, 0, 0, 1], atol=1e-5)
+            or not np.allclose(rot.T @ rot, np.eye(3), atol=2e-3)
+            or not np.isclose(np.linalg.det(rot), 1, atol=2e-3)):
+        raise ValueError(f'{name}: invalid rigid extrinsic (check rotation/handedness)')
+    return mat
+
+
 def camera(calibration, name):
     """Accept direct matrices or sensor-to-ego calibrations."""
     cam = calibration[name]
@@ -52,12 +62,7 @@ def camera(calibration, name):
         mat = np.linalg.inv(array(cam['lidar2cam'], (4, 4), 'lidar2cam'))
     else:
         mat = np.linalg.inv(transform(calibration['LIDAR_TOP'])) @ transform(cam)
-    rot = mat[:3, :3]
-    if (not np.allclose(mat[3], [0, 0, 0, 1], atol=1e-5)
-            or not np.allclose(rot.T @ rot, np.eye(3), atol=2e-3)
-            or not np.isclose(np.linalg.det(rot), 1, atol=2e-3)):
-        raise ValueError(f'{name}: invalid rigid extrinsic (check rotation/handedness)')
-    return k, mat
+    return k, rigid_matrix(mat, name)
 
 
 def read_box(obj, dtype=np.float32):

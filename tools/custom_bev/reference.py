@@ -1,6 +1,7 @@
 """Capture Python model inputs, raw heads and normal MMDet3D predictions."""
 import argparse
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -10,8 +11,10 @@ import torch
 from mmdet3d.models import build_detector
 
 from custom_bev.dataset import LidarFrameDataset, collate, public_boxes, to_device
-from custom_bev.model import detector_config
+from custom_bev.model import configure_occ_inference, detector_config
 from custom_bev.occupancy import RayOccupancyDataset
+from custom_bev.semantic_dataset import SemanticOccupancyDataset
+from custom_bev.taxonomy import SEMANTIC_CLASSES
 
 
 def sorted_ranks(view, batch):
@@ -36,6 +39,8 @@ def capture(task, args):
     output.mkdir(exist_ok=True)
     s = torch.load(str(args.study / task / args.weights), map_location='cpu')
     cfg = mmcv.Config(s['config'])
+    if task == 'occ' and cfg.get('occ_mode') in ('three', 'semantic'):
+        configure_occ_inference()
     if (s['cameras'] != meta['cameras'] or cfg.classes != meta['classes']
             or s['epoch'] != meta['epoch'] or cfg.task != task):
         raise ValueError('Check model, class list and camera order')
@@ -47,8 +52,20 @@ def capture(task, args):
                    max_objs=cfg.max_objs, single_class=cfg.single_class, inference=not args.labels)
     heads = {}
     if task == 'occ':
-        ds = RayOccupancyDataset(bev_step=cfg.bev_step, z_bins=cfg.z_bins,
-                                 lidar_dim=args.lidar_dim, **dataset)
+        if meta.get('occ_mode', 'binary') != cfg.get('occ_mode', 'binary'):
+            raise ValueError('Different OCC modes in model.json and checkpoint')
+        if cfg.get('occ_mode') == 'semantic':
+            if (tuple(meta['occ_classes']) != SEMANTIC_CLASSES or meta['occ_mask'] != cfg.occ_mask
+                    or tuple(cfg.occ_classes) != SEMANTIC_CLASSES):
+                raise ValueError('Different semantic class order or mask')
+            ds = SemanticOccupancyDataset(bev_step=cfg.bev_step, z_bins=cfg.z_bins,
+                                          occ_mask=cfg.occ_mask, lidar_dim=args.lidar_dim, **dataset)
+        else:
+            ds = RayOccupancyDataset(bev_step=cfg.bev_step, z_bins=cfg.z_bins,
+                                     occ_mode=cfg.get('occ_mode', 'binary'),
+                                     sensor_height=cfg.get('sensor_height'),
+                                     ground_tolerance=cfg.get('ground_tolerance', .18),
+                                     lidar_dim=args.lidar_dim, **dataset)
     else:
         ds = LidarFrameDataset(**dataset)
 
@@ -85,6 +102,8 @@ def capture(task, args):
 
 
 if __name__ == '__main__':
+    # Set the cuBLAS option before CUDA initialization in a combined det + OCC run.
+    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
     p = argparse.ArgumentParser()
     p.add_argument('build', type=Path)
     p.add_argument('study', type=Path)

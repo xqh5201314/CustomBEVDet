@@ -18,6 +18,15 @@ export LD_LIBRARY_PATH="/usr/lib/wsl/lib:$TRT_ROOT/lib:$CUDA_HOME/lib64:/usr/loc
 export PYTHONPATH="$project${PYTHONPATH:+:$PYTHONPATH}"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4 PYTHONDONTWRITEBYTECODE=1
 export MPLCONFIGDIR="$OUT/matplotlib"
+if [[ ${1:-} == quantize || ${1:-} == audit-layers || ${1:-} == search-mixed ]]; then
+    module=cli
+    if [[ $1 == audit-layers ]]; then module=layer_audit; fi
+    if [[ $1 == search-mixed ]]; then module=mixed_search; fi
+    shift
+    export PYTHONPATH="$PWD:$PYTHONPATH"
+    export BEV_PYTHON="$vad" ORT_PYTHON="$ort" CUBLAS_WORKSPACE_CONFIG=:4096:8
+    exec "$vad" -u -m "tools.custom_bev.quantization.$module" "$@"
+fi
 case "${TASK:-both}" in
     both) tasks=(det occ) ;;
     occ|det) tasks=("$TASK") ;;
@@ -65,5 +74,5 @@ case "$mode" in
         if [[ $mode != verify ]]; then build_models; fi
         if [[ $mode != build ]]; then verify_models; fi ;;
     infer) run_cpp predictions ;;
-    *) echo "Usage: bash $here/run.sh {all|build|verify|infer|audit}" >&2; exit 2 ;;
+    *) echo "Usage: bash $here/run.sh {all|build|verify|infer|audit|quantize|audit-layers|search-mixed}" >&2; exit 2 ;;
 esac
