@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sparse4D · 验证集对照</title>
+<style>
+:root{color-scheme:dark;--ink:#ebf1f7;--line:#293b4e;--soft:#a3b6c9;--blue:#6db8ff;--mint:#54ebc0}
+*{box-sizing:border-box}
+body{margin:auto;padding:28px 4%;max-width:1480px;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);background:#09111c;font-variant-numeric:tabular-nums}
+header,nav,.row,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.title{justify-content:space-between}
+h1{margin:0;font-size:28px;letter-spacing:-.5px}
+h2{font-size:19px;margin:24px 0 10px}
+b{font-weight:600} small,p,aside{font-size:14px;color:var(--soft)}
+#stats{color:var(--mint)}
+table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right}
+td,th{padding:7px 14px;border-bottom:1px solid var(--line)}
+th{color:var(--soft);font-weight:500;font-size:13px}
+td:first-child,th:first-child{text-align:left}
+tr.active{background:#193449}tbody tr{cursor:pointer}tbody tr:hover{background:#1b2d40}
+.scroll{overflow:auto;margin-top:18px}
+button,select{font:inherit;border:1px solid #3a536d;border-radius:7px;background:#112236;padding:5px 11px;color:var(--ink);cursor:pointer}
+button:hover{background:#21405d}input{accent-color:var(--mint);vertical-align:middle}
+nav,.row{margin:16px 0}#frame{flex:1;min-width:130px}
+#panels{display:grid;grid-template-columns:repeat(2, minmax(0,1fr));gap:14px}
+article{background:#0d1b2a;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.title{padding:10px 15px;color:var(--soft)}
+canvas{display:block;width:100%;height:auto;aspect-ratio:1}
+.tag{display:inline-block;width:16px;height:4px;border-radius:2px;vertical-align:middle;margin:0 4px}
+@media(max-width:710px){#panels{grid-template-columns:1fr}body{padding:16px}td,th{padding:6px 9px}}
+</style>
+<header><h1>Sparse4D <span style="color:#91a5ba">/</span> 验证集对照</h1><b id="stats"></b></header>
+<div class="scroll"><table><thead><tr><th>模型</th><th>使用历史的帧数</th><th>初始 mAP</th><th>微调 mAP</th><th>变化（百分点）</th><th>初始 NDS</th><th>微调 NDS</th></tr></thead><tbody id="runs"></tbody></table></div>
+<aside>点击表格中的模型查看微调前后。各项指标按完整验证集计算，计入评估范围内有真值的类别。下方筛选仅影响可视化。</aside>
+<h2>逐帧鸟瞰图</h2>
+<nav><button id="prev">上一帧</button><button id="next">下一帧</button><span id="counter"></span>
+<input type="range" id="frame" value="0" min="0" aria-label="帧号"><select id="scene" aria-label="场景"></select><small id="stamp"></small></nav>
+<div class="row">
+<label>类别 <select id="category"><option value="-1">全部</option></select></label>
+<label>显示阈值 <input type="range" id="score" min=".05" max="1" step=".05" value=".25"> <b id="threshold"></b></label>
+<label>范围 <select id="radius"><option value="50">±50 m</option><option value="25">±25 m</option><option value="12">±12 m</option></select></label>
+<label><input type="checkbox" id="gt" checked><span class="tag" style="background:#ffc568"></span>真值</label>
+<label><input type="checkbox" id="tracks">预测 ID</label>
+<label><input type="checkbox" id="speed">速度</label>
+</div>
+<div id="panels">
+<article><div class="title"><select id="left" aria-label="左侧模型"></select><b id="lcount" style="color:var(--blue)"></b></div><canvas id="a" width="900" height="900"></canvas></article>
+<article><div class="title"><select id="right" aria-label="右侧模型"></select><b id="rcount" style="color:var(--mint)"></b></div><canvas id="b" width="900" height="900"></canvas></article>
+</div>
+<p>上方为 +X，左侧为 +Y。橙色虚线表示真值，蓝色与绿色实线表示两组预测。短线指示朝向，速度线表示 1 秒位移。v1 不生成跟踪 ID。v2 与 v3 的 ID 仅在各自场景和模型内有效。</p>
+<h2>分类型 AP</h2>
+<div class="scroll"><table><thead id="apHead"></thead><tbody id="ap"></tbody></table></div>
+<script>
+const data=__PAYLOAD__;
+const $=id=>document.getElementById(id);
+const names={v1:'v1 · R101 H4',v1_h1:'v1 · R101 H1',v2:'v2 · R50',v3:'v3 · R50'};
+const classes=['汽车','卡车','工程车','公交车','挂车','隔离栏','摩托车','自行车','行人','路锥'];
+const pct=n=>n==null?'—':(n*100).toFixed(2)+'%';
+const change=n=>(n>0?'+':'')+n.toFixed(2);
+const versions=Object.keys(data.models);
+const rows={};
+const put=(row,txt,color)=>{let cell=row.insertCell();cell.textContent=txt;if(color)cell.style.color=color};
+const add=(id,title,value)=>$(id).add(new Option(title,value));
+$('stats').textContent=data.protocol.coordinates.toUpperCase()+' · '+data.frames+' 帧 · '+data.gt+' 个真值框 · '+data.protocol.classes.length+' 类';
+$('frame').max=data.frames-1;
+data.keys.forEach(([scene],i)=>{if(!i||data.keys[i-1][0]!==scene)add('scene',scene||'未命名场景',i)});
+classes.forEach((name,i)=>add('category',name,i));
+for(const v of versions){
+  const [pre,post]=data.scores[v];
+  const row=rows[v]=$('runs').insertRow();
+  const diff=100*(post.mAP-pre.mAP);
+  [names[v],post.temporal,pct(pre.mAP),pct(post.mAP)].forEach(x=>put(row,x));
+  put(row,change(diff),diff>=0?'#54ebc0':'#ff9f92');put(row,pct(pre.NDS));put(row,pct(post.NDS));
+  row.onclick=()=>selectPair(v);
+  for(const id of ['left','right']){
+    add(id,names[v]+' · 初始',v+'/0');
+    add(id,names[v]+' · 微调 '+post.phase.split('_')[1]+' 轮',v+'/1');
+  }
+}
+function selectPair(v){$('left').value=v+'/0';$('right').value=v+'/1';render()}
+function canvas(id,count,model,color,idx){
+  const [v,phase]=model.split('/');
+  const c=$(id).getContext('2d'),range=+$('radius').value,scale=450/range;
+  c.fillStyle='#0b1622';c.fillRect(0,0,900,900);
+  c.save();c.translate(450,450);
+  const step=range===50?10:range===25?5:2;
+  c.lineWidth=1.4;c.font='18px system-ui';
+  for(let i=-Math.floor(range/step);i<=Math.floor(range/step);i++){
+    let p=i*step*scale;
+    c.strokeStyle=i?'#203449':'#425a70';
+    c.beginPath();c.moveTo(p,-450);c.lineTo(p,450);c.moveTo(-450,p);c.lineTo(450,p);c.stroke();
+    if(i>0 && p<440){c.fillStyle='#7f9bb1';c.fillText(i*step+'m',6,-p-6)}
+  }
+  const inView=o=> (+$('category').value<0||o[0]===+$('category').value)&&Math.max(Math.abs(o[3]),Math.abs(o[4]))<range;
+  const gt=data.truth[idx].filter(inView);
+  const predictions=data.models[v][phase][idx].filter(o=>inView(o)&&o[1]>=+$('score').value);
+  function draw(o,gtBox){
+    let [cls,score,tid,x,y,l,w,yaw,vx,vy]=o;
+    const ink=gtBox?'#ffc568':color;
+    c.save();c.translate(-y*scale,-x*scale);c.lineWidth=gtBox?2.3:2.6;
+    c.strokeStyle=ink;c.fillStyle=ink;
+    c.save();c.rotate(-yaw);
+    if(gtBox)c.setLineDash([5,3]);
+    if(yaw==null){c.beginPath();c.arc(0,0,4,0,2*Math.PI);c.stroke()}
+    else{
+      if(!gtBox){c.fillStyle=ink+'2a';c.fillRect(-w*scale/2,-l*scale/2,w*scale,l*scale)}
+      c.strokeRect(-w*scale/2,-l*scale/2,w*scale,l*scale);
+      c.beginPath();c.moveTo(0,0);c.lineTo(0,-l*scale/2);c.stroke();
+    }
+    c.restore();
+    if($('speed').checked&&Math.hypot(vx,vy)>.5){
+      c.lineWidth=1.8;c.beginPath();c.moveTo(0,0);c.lineTo(-vy*scale,-vx*scale);c.stroke();
+      c.beginPath();c.arc(-vy*scale,-vx*scale,3,0,2*Math.PI);c.fill();
+    }
+    if(!gtBox && $('tracks').checked && tid!=null)c.fillText('#'+tid,8,-10);
+    c.restore();
+  }
+  if($('gt').checked)gt.forEach(o=>draw(o,true));
+  predictions.forEach(o=>draw(o,false));
+  c.fillStyle='#f3f6ff';c.beginPath();c.moveTo(0,-11);c.lineTo(8,8);c.lineTo(0,5);c.lineTo(-8,8);c.fill();
+  c.restore();
+  $(count).textContent='预测 '+predictions.length+($('gt').checked?'　真值 '+gt.length:'');
+}
+function render(){
+  const i=+$('frame').value, [scene,stamp]=data.keys[i], left=$('left').value, right=$('right').value;
+  $('counter').textContent=(i+1)+' / '+data.frames;
+  $('scene').value=String(data.keys.findIndex(k=>k[0]===scene));
+  $('stamp').textContent=stamp+' μs';
+  $('threshold').textContent=(+$('score').value).toFixed(2);
+  canvas('a','lcount',left,'#6db8ff',i);canvas('b','rcount',right,'#54ebc0',i);
+  for(const v of versions)rows[v].className=(left.startsWith(v+'/')&&right.startsWith(v+'/'))?'active':'';
+  $('apHead').replaceChildren();$('ap').replaceChildren();
+  const h=$('apHead').insertRow();put(h,'权重');
+  for(const k of data.protocol.classes)put(h,classes[data.classes.indexOf(k)]);
+  for(const id of ['left','right']){
+    const [v,p]=$(id).value.split('/'),r=$('ap').insertRow();
+    put(r,names[v]+(p==='0'?' · 初始':' · 微调'),id==='left'?'#6db8ff':'#54ebc0');
+    for(const k of data.protocol.classes)put(r,pct(data.scores[v][p].ap[k]));
+  }
+}
+$('prev').onclick=()=>{$('frame').stepDown();render()};
+$('next').onclick=()=>{$('frame').stepUp();render()};
+$('scene').onchange=()=>{$('frame').value=$('scene').value;render()};
+for(const id of ['frame','score','category','left','right','gt','tracks','speed','radius'])$(id).oninput=render;
+selectPair(versions[versions.length-1]);
+</script>
+</html>

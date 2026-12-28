@@ -1,8 +1,8 @@
-"""Score LiDAR-frame JSON boxes with the nuScenes detection devkit (CPU)."""
+"""Score Ego or LiDAR boxes with the nuScenes detection devkit (CPU)."""
 import argparse
 import math
-import runpy
 from collections import Counter
+from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +12,7 @@ from nuscenes.eval.common.data_classes import EvalBoxes
 from nuscenes.eval.common.utils import center_distance
 from nuscenes.eval.detection.algo import accumulate, calc_ap, calc_tp
 
-from .geometry import read_box, read_json, write_json
+from .geometry import grid_annotations, read_box, read_json, write_json
 
 CONFIG = config_factory('detection_cvpr_2019')
 ERRORS = dict(mATE='trans_err', mASE='scale_err', mAOE='orient_err',
@@ -41,7 +41,7 @@ def ground_truth(root, split):
     for frame in read_json(root / 'frames.json'):
         if split == 'all' or frame.get('split', 'train') == split:
             yield dict(scene=frame.get('scene'), timestamp=frame['timestamp'],
-                       objects=read_json(root / frame['anns']))
+                       objects=grid_annotations(root, frame))
 
 
 def index_frames(frames):
@@ -195,9 +195,13 @@ def summary(report):
 
 def score_dataset(ds, predictions, output, curves_path=None):
     curves = {} if curves_path else None
-    report = score_records(ground_truth(ds.root, ds.split), predictions, ds.CLASSES,
+    truth = ground_truth(ds.root, ds.split)
+    if getattr(ds, 'train_limit', 0):
+        truth = islice(truth, ds.train_limit)
+    report = score_records(truth, predictions, ds.CLASSES,
                            ds.pc_range, ds.single_class, curves=curves)
-    write_json(output, report)
+    if output is not None:
+        write_json(output, report)
     if curves_path:
         write_json(curves_path, curves)
     return summary(report)
@@ -217,7 +221,11 @@ def main():
     p.add_argument('--range-mode', choices=['class', 'grid'], default='class')
     p.add_argument('--include-empty-classes', action='store_true')
     args = p.parse_args()
-    config = read_json(args.settings)['config'] if args.settings else runpy.run_path(args.config)
+    if args.settings:
+        config = read_json(args.settings)['config']
+    else:
+        from mmcv import Config
+        config = Config.fromfile(args.config)
     single = args.single_class or (not args.classes and config.get('single_class', False))
     classes = ['obstacle'] if single else (args.classes or config['classes'])
     curves = {}

@@ -79,5 +79,5 @@ def grid_params(cfg):
     step = np.array([cfg.bev_step, cfg.bev_step, (hi[2] - lo[2]) / cfg.z_bins])
     size = (hi - lo) / step
     if not np.allclose(size, np.rint(size)) or min(step) <= 0 or not ((lo <= 0) & (hi > 0)).all():
-        raise ValueError('Expected integer grid dimensions containing LiDAR origin')
+        raise ValueError('Expected integer grid dimensions containing the reference origin')
     return lo, hi, step, tuple(np.rint(size[::-1]).astype(int))
