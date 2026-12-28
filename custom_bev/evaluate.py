@@ -75,6 +75,7 @@ def evaluate(ds, cfg, args, device, state):
             scores = result['scores_3d'].cpu().numpy()
             if not np.isfinite(boxes).all() or not np.isfinite(scores).all():
                 raise FloatingPointError(f'Non-finite predictions for {frame["timestamp"]}')
+            boxes, pred_cls, scores = ds.filter_predictions(idx, boxes, pred_cls, scores)
             if not state['supervised']['yaw']:
                 boxes[:, 6] = np.nan
             if not state['supervised']['velocity']:

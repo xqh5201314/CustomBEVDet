@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>前视 BEV 与 OCC | 单目和六相机</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f8;color:#173344;font:15px/1.5 "Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1180px,96%);margin:auto;padding:26px 0 60px}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,3vw,32px);letter-spacing:.01em;margin:6px 0}h2{font-size:19px;margin-bottom:12px}h3{font-size:16px;text-align:center}
+.kicker{font:600 12px/1.4 system-ui;letter-spacing:.11em;color:#066da1}p,.small{font-size:14px;color:#516977}section{background:white;border:1px solid #dce5eb;border-radius:14px;margin-top:18px;padding:20px}
+.controls,.row,.key{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.controls{justify-content:space-between;margin-bottom:15px}button,select{border:1px solid #b6c8d4;border-radius:7px;font:inherit;background:#fff;color:inherit;padding:7px 12px;min-height:42px;cursor:pointer}button:disabled{opacity:.4;cursor:default}button[aria-pressed=true]{background:#114869;color:white;border-color:#114869}input[type=range]{accent-color:#066da1;min-width:72px;cursor:pointer;vertical-align:middle}#frame{width:clamp(100px,24vw,270px)}
+.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}td,th{padding:10px 12px;border-bottom:1px solid #e1e9ee}th{font-weight:500;font-size:13px;color:#486171}td:first-child,th:first-child{text-align:left}tbody tr:last-child td{border-bottom:0}tbody tr:nth-child(1){color:#0764a4}tbody tr:nth-child(2){color:#a8431c}.delta{font-size:13px;color:#405c6a;background:#f6f9fb}
+.front{display:grid;grid-template-columns:minmax(230px,1fr) 2fr;gap:20px;align-items:center;margin:12px 0}#front{width:100%;max-height:190px;object-fit:contain;background:#101e27;border-radius:9px}.key{margin:8px 0;gap:9px 16px;font-size:13px}.swatch{width:12px;height:12px;display:inline-block;border-radius:3px;margin-right:5px;vertical-align:-1px}#stamp{font-size:14px;color:#456173;margin-bottom:10px}
+.panels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.panels canvas{display:block;width:100%;height:auto;aspect-ratio:1;background:#0f2230;border-radius:9px;margin-top:7px}
+#curves{display:block;width:100%}#note{margin-top:8px}output{min-width:44px;font-weight:600}.meta{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+@media(max-width:710px){body{font-size:14px}main{width:96%}section{padding:13px}.front,.panels{grid-template-columns:1fr}.front{gap:10px}.panels>div{max-width:450px;width:100%;margin:auto}.controls,.row{gap:8px}.row button{padding:7px 9px}#frame{flex:1}.controls .row{width:100%}td,th{padding:8px}.key{gap:8px}#front{max-height:230px}}
+</style>
+<main>
+<header><div class="kicker">CUSTOMBEVDET　 /　 CAM_FRONT</div>
+<h1>单目与六相机的前视感知对比</h1><p id="sub"></p></header>
+<section>
+<div class="meta"><h2 id="title"></h2><span class="small">差值为六相机减单目，单位为百分点</span></div>
+<div class="table"><table><thead><tr><th>输入</th><th>BEV mAP</th><th>BEV NDS</th><th>三类 mIoU</th><th>障碍物 IoU</th><th>地面 IoU</th><th>空闲 IoU</th></tr></thead><tbody id="scores"></tbody></table></div>
+<p id="note"></p>
+</section>
+<section>
+<div class="controls">
+<div class="row"><button id="prev">上一帧</button><label for="frame" id="position"></label><input type="range" id="frame" min="0" step="1"><button id="next">下一帧</button></div>
+<div class="row"><button aria-pressed="true" id="both">全部</button><button aria-pressed="false" id="det">BEV 检测</button><button aria-pressed="false" id="occ">三分类 OCC</button></div>
+</div>
+<div class="front">
+<img id="front" alt="当前帧的前视相机原图">
+<div>
+<div id="stamp" aria-live="polite"></div>
+<p id="grid"></p>
+<div id="detKey"><div class="key" id="classes"></div>
+<div class="row"><label for="threshold">检测显示阈值</label><output id="value"></output><input type="range" id="threshold" min="3" max="95" step="1" value="10"><span class="small">只影响绘图</span></div></div>
+<div id="occKey"><div class="key" id="voxels"></div><p>OCC 只显示已观测体素。沿高度投影，障碍物优先于地面和空闲。</p></div>
+</div>
+</div>
+<div class="panels" id="panels"></div>
+<p class="small" style="margin-top:12px">左到右为真值、单目和六相机。检测框短线指向朝向，框数随显示阈值变化。评估使用保存的全部预测与三维体素。</p>
+</section>
+<section><img id="curves" src="data:image/png;base64,CURVE_IMAGE" alt="单目与六相机逐轮验证精度曲线">
+<div class="table"><table><thead><tr><th>输入</th><th>最佳检测轮次</th><th>mAP</th><th>该轮 NDS</th><th>最佳 OCC 轮次</th><th>mIoU</th><th>该轮障碍物 IoU</th><th>最佳障碍物 IoU</th></tr></thead><tbody id="best"></tbody></table></div>
+<p>分别按 mAP 和 mIoU 选轮，使用同一验证集。最佳轮次只用于诊断训练过程。</p></section>
+<section><h2>类别对照</h2><div class="table"><table><thead><tr><th>检测类别</th><th>有效真值</th><th>单目 AP</th><th>六相机 AP</th></tr></thead><tbody id="breakdown"></tbody></table></div>
+<p>按框中心投影到前视图像并按类别距离筛选。mAP 只统计验证集中有真值的类别。三分类 OCC 标签来自当前帧激光雷达与几何地面拟合，255 表示未知。</p></section>
+</main>
+<script type="application/json" id="study">VIEW_REPORT_DATA</script>
+<script>
+'use strict';
+const data=JSON.parse(document.getElementById('study').textContent), R=data.report, frames=data.frames;
+const el=id=>document.getElementById(id), rigs=['mono','six'], labels=['单目','六相机'];
+const xy=R.xy, spanX=xy[2]-xy[0],spanY=xy[3]-xy[1], side=768;
+const colors=['#55c8ff','#ff9164','#e4a7ff','#ffdb70','#d3e2ed'], palette=['#29455a','#47c7ad','#ff9464','#0f2230'];
+const category={car:0,pedestrian:1,motorcycle:2,bicycle:2,truck:3,bus:3,trailer:3,construction_vehicle:3};
+function legend(id,items,colors){
+  items.forEach((name,i)=>{const tag=document.createElement('span'),m=document.createElement('i');
+    m.className='swatch';m.style.backgroundColor=colors[i];tag.append(m,name);el(id).append(tag);});
+}
+function row(id,items,cls=''){
+  const tr=document.createElement('tr');tr.className=cls;
+  for(const item of items){const td=document.createElement('td');td.textContent=item;tr.append(td);}
+  el(id).append(tr);
+}
+const pct=v=>v==null?'—':(100*v).toFixed(3)+'%';
+const cols=rigs.map(k=>[R.det[k].scores.mAP,R.det[k].scores.NDS,...['miou','obstacle_iou','ground_iou','free_iou'].map(m=>R.occ[k].scores[m])]);
+el('sub').textContent='Ego 坐标系　 /　'+R.det.mono.train_frames+' 帧训练　 /　'+frames.length+' 帧验证　 /　'+R.scenes.length+' 个验证场景　 /　随机种子 '+R.seed;
+el('title').textContent='第 '+R.epoch+' 轮 · 共同前视区域';
+el('note').textContent=R.det.mono.scores.gt+' 个有效检测框，'+R.occ.mono.scores.observed.toLocaleString()+' 个已观测体素。两组使用同一前视监督和同一验证集。';
+rigs.forEach((k,i)=>{
+  row('scores',[labels[i],...cols[i].map(pct)]);
+  const d=R.det[k],o=R.occ[k],p=o.peak_by_metric.obstacle_iou;row('best',[labels[i],d.best_epoch,pct(d.best_metrics.mAP),pct(d.best_metrics.NDS),o.best_epoch,pct(o.best_metrics.miou),pct(o.best_metrics.obstacle_iou),p?pct(p.value)+" @ "+p.epoch:"—"]);
+});
+row('scores',['差值',...cols[1].map((v,i)=>{const b=cols[0][i];return b==null||v==null?'—':(v>b?'+':'')+((v-b)*100).toFixed(3);})],'delta');
+for(const name of R.det.mono.scores.protocol.classes){
+  const a=R.det.mono.scores.per_class[name],b=R.det.six.scores.per_class[name];
+  row('breakdown',[name,a.gt,pct(a.AP_mean),pct(b.AP_mean)]);
+}
+legend('classes',['汽车','行人','两轮车','大型车','其他'],colors);
+legend('voxels',['空闲','地面','障碍物','未知'],palette);
+el('grid').textContent='上方为车头，左侧为车左。前方 '+xy[2]+' m，左右各 '+xy[3]+' m，细网格间隔 10 m。';
+let mode='both',index=data.index,generation=0;
+el('frame').max=frames.length-1;
+function grid(ctx){
+  ctx.save();ctx.strokeStyle='rgba(185,215,235,.23)';ctx.lineWidth=1.5;ctx.beginPath();
+  for(let n=10;n<spanX;n+=10){let y=side*(1-n/spanX);ctx.moveTo(0,y);ctx.lineTo(side,y);}
+  for(let n=Math.ceil(xy[1]/10)*10;n<xy[3];n+=10){let x=side*(xy[3]-n)/spanY;ctx.moveTo(x,0);ctx.lineTo(x,side);}
+  ctx.stroke();ctx.fillStyle='#aed1e2';ctx.font='23px sans-serif';
+  for(let n=10;n<spanX-2;n+=10)ctx.fillText(n+'m',10,side*(1-n/spanX)-5);
+  ctx.fillStyle='#e5f4fd';ctx.beginPath();ctx.moveTo(side/2,side-20);ctx.lineTo(side/2-12,side);ctx.lineTo(side/2+12,side);ctx.fill();ctx.restore();
+}
+function drawBoxes(c,boxes){
+  grid(c);
+  for(const [x,y,l,w,yaw,cls] of boxes){
+    const color=colors[category[cls]==null?4:category[cls]];
+    c.save();c.translate((xy[3]-y)*side/spanY,(xy[2]-x)*side/spanX);c.rotate(-(yaw||0));
+    const a=Math.max(6,w*side/spanY),b=Math.max(6,l*side/spanX);
+    c.fillStyle=color+'36';c.fillRect(-a/2,-b/2,a,b);c.strokeStyle=color;c.lineWidth=3.3;
+    c.strokeRect(-a/2,-b/2,a,b);
+    if(yaw!=null){c.beginPath();c.moveTo(0,0);c.lineTo(0,-b/2-6);c.stroke();}
+    c.restore();
+  }
+}
+function drawMap(ctx,src,gen){
+  const image=new Image();
+  image.onload=()=>{
+    if(gen!==generation)return;
+    const tmp=document.createElement('canvas');tmp.width=image.width;tmp.height=image.height;
+    const t=tmp.getContext('2d');t.drawImage(image,0,0);
+    const pixels=t.getImageData(0,0,tmp.width,tmp.height),buf=pixels.data;
+    const rgb=palette.map(h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)));
+    for(let i=0;i<buf.length;i+=4){const p=rgb[buf[i]===255?3:buf[i]];buf[i]=p[0];buf[i+1]=p[1];buf[i+2]=p[2];}
+    t.putImageData(pixels,0,0);ctx.imageSmoothingEnabled=false;ctx.drawImage(tmp,0,0,side,side);grid(ctx);
+  };
+  image.src='data:image/png;base64,'+src;
+}
+function render(){
+  generation++;
+  const f=frames[index], cut=Number(el('threshold').value)/100;
+  el('front').src='data:image/jpeg;base64,'+f.front;
+  el('frame').value=index;el('position').textContent=(index+1)+' / '+frames.length;
+  el('stamp').textContent=f.scene+'　 /　'+f.stamp+' µs';
+  el('prev').disabled=index===0;el('next').disabled=index===frames.length-1;
+  el('value').textContent=cut.toFixed(2);
+  el('detKey').hidden=mode==='occ';el('occKey').hidden=mode==='det';
+  el('panels').textContent='';
+  for(const m of ['both','det','occ'])el(m).setAttribute('aria-pressed',String(mode===m));
+  for(const task of mode==='both'?['det','occ']:[mode]){
+    ['真值','单目','六相机'].forEach((label,i)=>{
+      const panel=document.createElement('div'),h=document.createElement('h3'),canvas=document.createElement('canvas');
+      const boxes=f.boxes[i].filter(b=>!i||b[6]>=cut);
+      h.textContent=label+(task==='det'?' · '+boxes.length+' 框':' · OCC');
+      canvas.width=canvas.height=side;canvas.setAttribute('aria-label',h.textContent);canvas.setAttribute('role','img');
+      panel.append(h,canvas);el('panels').append(panel);
+      const ctx=canvas.getContext('2d');if(task==='det')drawBoxes(ctx,boxes);else drawMap(ctx,f.occ[i],generation);
+    });
+  }
+}
+el('frame').oninput=e=>{index=Number(e.target.value);render();};
+el('prev').onclick=()=>{index=Math.max(0,index-1);render();};
+el('next').onclick=()=>{index=Math.min(frames.length-1,index+1);render();};
+for(const m of ['both','det','occ'])el(m).onclick=()=>{mode=m;render();};
+el('threshold').oninput=render;render();
+</script>
+</html>

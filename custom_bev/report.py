@@ -13,6 +13,7 @@ from matplotlib.ticker import MaxNLocator, PercentFormatter
 import numpy as np
 
 from .dataset import LidarFrameDataset, manifest
+from .views import view_options
 from .detection_metrics import ground_truth, score_records, summary as score_summary
 from .evaluate import match
 from .strategy import selection_label
@@ -20,8 +21,8 @@ from .geometry import read_box, read_json, write_json
 from .occ_metrics import confusion
 
 
-def read_run(root, task):
-    directory = root / task
+def read_run(root, task, subdir=""):
+    directory = root / task / subdir
     settings = read_json(directory / 'settings.json')
     history = read_json(directory / 'history.json')
     extension = '.json' if task == 'det' else '.npz'
@@ -142,12 +143,16 @@ def snapshot_data(root, data, settings, histories, rescore=False):
     three = occ_cfg.get('occ_mode') == 'three'
     if histories[0]:
         det_cfg = settings[0]['config']
-        for key in ('pc_range', 'bev_step'):
-            if det_cfg[key] != occ_cfg[key]:
-                raise ValueError(f'Both experiments must share {key}')
+        # The detection overlay is planar. Only OCC uses the vertical extents.
+        if (det_cfg['bev_step'] != occ_cfg['bev_step'] or
+                any(det_cfg['pc_range'][i] != occ_cfg['pc_range'][i] for i in (0, 1, 3, 4))):
+            raise ValueError('Both experiments must share the XY grid')
+        if view_options(det_cfg) != view_options(occ_cfg):
+            raise ValueError('Both experiments must share the supervision cameras')
         ds = LidarFrameDataset(data, 'val', det_cfg['classes'], det_cfg['input_size'],
                                det_cfg['pc_range'], single_class=det_cfg['single_class'],
-                               cameras=settings[0]['cameras'], max_objs=det_cfg['max_objs'])
+                               cameras=settings[0]['cameras'], max_objs=det_cfg['max_objs'],
+                               **view_options(det_cfg))
         items = [(f, xy_boxes(gt)) for f, _, gt, _ in ds.records]
     else:
         items = [(f, []) for f in manifest(data) if f.get('split') == 'val']
@@ -155,8 +160,8 @@ def snapshot_data(root, data, settings, histories, rescore=False):
               for f, gt in items]
     if not frames:
         raise ValueError('No validation frames')
-    if rescore:
-        truth = list(ground_truth(data, 'val'))
+    if rescore and histories[0]:
+        truth = list(ground_truth(data, 'val', view_options(det_cfg)['supervision_cameras']))
     for row in histories[0]:
         epoch = row['epoch']
         pred = read_json(root / 'det' / 'epochs' / f'{epoch:03d}.json')

@@ -1,5 +1,7 @@
 # CustomBEVDet
 
+**[单目与多相机统一训练](docs/camera_views.md)**　同一份数据按名称选择相机。运行 `bash run.sh train-views` 训练单目和六相机的 BEV 检测与三分类 OCC，再用 `bash run.sh compare-views` 核对真值、重算指标并逐帧查看预测。
+
 **[Sparse4D 训练与导出](docs/sparse4d.md)**　支持 v1 R101 H1/H4、v2 R50 和 v3 R50。复用简化 BEV 数据与检测评分，v2、v3 输出跟踪 ID。运行 `bash run.sh sparse4d report` 生成逐帧对照。
 
 **[全量 mini 训练与逐帧对照](docs/mini_full.md)**　404 个连续关键帧，323 帧训练、81 帧验证。使用 `bash run.sh compare-occ` 重评单帧和多帧两种监督方式，生成中文离线对照报告。

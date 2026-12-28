@@ -225,6 +225,7 @@ def check_training(ds, cfg, args):
     if counts['depth_cells'] and not counts['valid_depth']:
         print('WARNING: no valid depth targets. Check camera calibration, units and depth bounds.')
     report = dict(stats=dict(ds.stats), seed=args.seed, index=args.index, counts=dict(counts),
+                  cameras=ds.cameras, supervision_cameras=ds.supervision_cameras,
                   aug_profile=cfg.get('aug_profile', 'custom'), grid_mask=ds.grid_mask,
                   image_aug=ds.image_aug, bev_aug=ds.bev_aug, depth=ds.depth,
                   depth_weight=cfg.get('depth_weight', 0.) if ds.depth else 0.)

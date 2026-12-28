@@ -14,6 +14,7 @@ from .augmentation import (augment_image, grid_visibility, image_view_transform,
                            transform_points)
 from .cloud import read_scan
 from .depth import depth_targets
+from .views import camera_names, in_view, projections
 from .geometry import (calibration_for, camera, grid_annotations, grid_frame, lidar_to_grid,
                        manifest, read_box, swap_box_convention)
 
@@ -67,7 +68,8 @@ class LidarFrameDataset(Dataset):
     def __init__(self, root, split, classes, input_size, pc_range,
                  single_class=False, inference=False, max_objs=500, cameras=None,
                  training=False, image_aug=None, bev_aug=None, depth=None, lidar_dim=5,
-                 with_boxes=True, grid_mask=None, train_limit=0):
+                 with_boxes=True, grid_mask=None, train_limit=0,
+                 select_cameras=False, supervision_cameras=None):
         if training and (split != 'train' or inference):
             raise ValueError('Training transforms require a labeled train split')
         self.root = Path(root)
@@ -75,7 +77,9 @@ class LidarFrameDataset(Dataset):
         self.split = split
         self.CLASSES = list(classes)
         self.input_size = input_size
-        self.cameras = list(cameras) if cameras else None
+        self.cameras = camera_names(cameras)
+        self.supervision_cameras = camera_names(supervision_cameras)
+        self.views = []
         self.records = []
         self.stats = Counter()
         self.categories = Counter()
@@ -102,6 +106,10 @@ class LidarFrameDataset(Dataset):
             if self.cameras is None:
                 self.cameras = list(frame['cams'])
             try:
+                if select_cameras:
+                    frame = dict(frame, cams={name: frame['cams'][name] for name in self.cameras})
+                if self.supervision_cameras and not set(self.supervision_cameras) <= set(self.cameras):
+                    raise ValueError('Supervision cameras must be a subset of input cameras')
                 if set(self.cameras) != set(frame['cams']):
                     raise ValueError(f'Expected cameras {self.cameras}, got {list(frame["cams"])}')
                 calib = calibration_for(self.root, frame)
@@ -111,6 +119,8 @@ class LidarFrameDataset(Dataset):
                 self.coordinate_frame = coord
                 self.lidar_transforms.append(lidar_to_grid(calib))
                 camera_models = [camera(calib, name) for name in self.cameras]
+                views = projections(self.root, frame, self.supervision_cameras, calib)
+                self.views.append(views)
                 if self.depth and frame.get('lidar'):
                     if not (self.root / frame['lidar']).is_file():
                         raise ValueError(f"Missing depth cloud: {frame['lidar']}")
@@ -126,6 +136,10 @@ class LidarFrameDataset(Dataset):
                     labels.append(self.CLASSES.index(name))
                 boxes = np.array(boxes, np.float32).reshape(-1, 9)
                 labels = np.array(labels, np.int64)
+                if views and self.with_boxes:
+                    keep = in_view(boxes[:, :3], views)
+                    self.stats['outside_fov'] += int((~keep).sum())
+                    boxes, labels = boxes[keep], labels[keep]
                 if self.bev_aug and self.with_boxes:
                     self.unfiltered.append((boxes, labels))
                 if self.with_boxes:
@@ -151,6 +165,19 @@ class LidarFrameDataset(Dataset):
     @staticmethod
     def in_range(boxes, limits):
         return ((boxes[:, :3] >= limits[:3]) & (boxes[:, :3] < limits[3:])).all(1)
+
+    def target_views(self, index, bev):
+        if not self.bev_aug or not self.views[index]:
+            return self.views[index]
+        undo = np.linalg.inv(bev)
+        return [(proj @ undo, w, h) for proj, w, h in self.views[index]]
+
+    def filter_predictions(self, index, boxes, labels, scores):
+        if not self.views[index]:
+            return boxes, labels, scores
+        keep = in_view(boxes[:, :3], self.views[index])
+        keep &= self.in_range(boxes, np.asarray(self.pc_range, np.float32))
+        return boxes[keep], labels[keep], scores[keep]
 
     def __len__(self):
         return len(self.records)
@@ -179,7 +206,9 @@ class LidarFrameDataset(Dataset):
             intrinsics.append(resized_k)
             transforms.append(bev @ cam2grid)
             if self.depth:
-                depths.append(depth_targets(depth_points, cam2grid, resized_k, self.input_size,
+                supervised = not self.supervision_cameras or name in self.supervision_cameras
+                depths.append(depth_targets(depth_points if supervised else None, cam2grid,
+                                            resized_k, self.input_size,
                                             self.depth, k, image.shape[:2], crop_k, visible))
         item = dict(
             img=torch.from_numpy(np.stack(imgs)),

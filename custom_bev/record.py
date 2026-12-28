@@ -54,6 +54,8 @@ class ValidationRecorder:
                 scores = result['scores_3d'].cpu().numpy()
                 if not np.isfinite(boxes).all() or not np.isfinite(scores).all():
                     raise FloatingPointError('Non-finite box prediction')
+                if getattr(self.dataset, 'supervision_cameras', None):
+                    boxes, classes, scores = self.dataset.filter_predictions(idx, boxes, classes, scores)
                 if not self.supervised['yaw']:
                     boxes[:, 6] = np.nan
                 if not self.supervised['velocity']:

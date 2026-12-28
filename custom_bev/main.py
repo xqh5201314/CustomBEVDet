@@ -13,6 +13,7 @@ import torch
 from mmdet3d.datasets import build_dataset
 
 from . import strategy
+from .views import camera_names, view_options
 from .augmentation import select_profile
 from .geometry import write_json
 from .resume import (resume_defaults, validate_resume_checkpoint, validate_resume_config,
@@ -23,6 +24,9 @@ from .train import train
 def arguments():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('command', choices=['check', 'train', 'eval', 'predict'])
+    p.add_argument('--cameras', nargs='+', help='ordered subset of camera names in frames.json')
+    p.add_argument('--supervision-cameras', nargs='+',
+                   help='restrict GT, depth and scoring to these input views (default: selected views)')
     p.add_argument('--config', help='new run configuration, default configs/bevdet_r50.py')
     p.add_argument('--data', type=Path, help='default data/mini or saved training data on resume')
     p.add_argument('--work-dir', type=Path)
@@ -154,6 +158,17 @@ def configured(args):
                 if checkpoint is not None and cfg.get(key) != value:
                     raise ValueError(f'{key} must match the checkpoint for comparable labels')
                 cfg[key] = value
+    for key in ('cameras', 'supervision_cameras'):
+        requested = getattr(args, key, None)
+        if requested is not None:
+            if checkpoint is not None and requested != cfg.get(key):
+                raise ValueError(f'{key} must match the checkpoint')
+            cfg[key] = camera_names(requested)
+    if cfg.get('cameras') is not None:
+        cfg.cameras = camera_names(cfg.cameras)
+        cfg.supervision_cameras = camera_names(cfg.get('supervision_cameras', cfg.cameras))
+        if checkpoint is not None and cfg.cameras != list(checkpoint['cameras']):
+            raise ValueError('Input camera order differs from the checkpoint')
     args.work_dir = args.work_dir or default_work(args.task, cfg.get('occ_mode'))
     for name in ('epochs', 'batch_size', 'workers', 'score_threshold', 'depth_weight',
                  'occ_sweeps', 'lidar_dim'):
@@ -203,6 +218,35 @@ def configured(args):
     return cfg, checkpoint
 
 
+def make_dataset(cfg, root, split, cameras, training=False, inference=False):
+    """Share the exact same input selection and target options with offline scoring."""
+    extra = dict(type='LidarFrameDataset')
+    if cfg.task == 'occ' and cfg.occ_mode == 'semantic':
+        from .semantic_dataset import SemanticOccupancyDataset
+        extra = dict(type=SemanticOccupancyDataset, z_bins=cfg.z_bins, bev_step=cfg.bev_step,
+                     occ_mask=cfg.occ_mask, history_weight=cfg.get('history_weight', .5),
+                     mesh_weight=cfg.get('mesh_weight', .25))
+    elif cfg.task == 'occ':
+        from .occupancy import RayOccupancyDataset
+        extra = dict(type=RayOccupancyDataset, z_bins=cfg.z_bins, bev_step=cfg.bev_step,
+                     occ_mode=cfg.occ_mode, sensor_height=cfg.get('sensor_height'),
+                     ground_tolerance=cfg.get('ground_tolerance', .18),
+                     occ_sweeps=cfg.get('occ_sweeps', 0), dense_occ=cfg.get('dense_occ', False),
+                     max_age_us=cfg.get('max_age_us', 2000000), ground_radius=cfg.get('ground_radius', 1.6),
+                     history_weight=cfg.get('history_weight', .5),
+                     fill_weight=cfg.get('fill_weight', 0.))
+    return build_dataset(dict(**extra, root=root, split=split,
+                            training=training, train_limit=cfg.get('overfit_frames', 0) if training else 0,
+                            image_aug=cfg.get('image_aug'),
+                            grid_mask=cfg.get('grid_mask'),
+                            bev_aug=cfg.get('bev_aug'), lidar_dim=cfg.get('lidar_dim', 5),
+                            depth=cfg.depth if cfg.get('depth_weight', 0.) else None,
+                            classes=cfg.classes, single_class=cfg.single_class,
+                            cameras=cameras, pc_range=cfg.pc_range, max_objs=cfg.max_objs,
+                            **view_options(cfg),
+                            input_size=cfg.input_size, inference=inference))
+
+
 def main():
     args = arguments()
     cv2.setNumThreads(1)
@@ -229,37 +273,14 @@ def main():
         print(torch.cuda.get_device_name())
     work = args.work_dir
     work.mkdir(parents=True, exist_ok=True)
-    camera_order = state['cameras'] if state else None
+    camera_order = state['cameras'] if state else cfg.get('cameras')
 
     def dataset(split, cameras=camera_order):
         training = split == 'train' and (args.command == 'train' or args.training_preview)
         if training:
             print('Augmentation', cfg.get('aug_profile', 'custom'), 'image', cfg.get('image_aug'),
                   'BEV', cfg.get('bev_aug'), 'GridMask', cfg.get('grid_mask'))
-        extra = dict(type='LidarFrameDataset')
-        if args.task == 'occ' and cfg.occ_mode == 'semantic':
-            from .semantic_dataset import SemanticOccupancyDataset
-            extra = dict(type=SemanticOccupancyDataset, z_bins=cfg.z_bins, bev_step=cfg.bev_step,
-                         occ_mask=cfg.occ_mask, history_weight=cfg.get('history_weight', .5),
-                         mesh_weight=cfg.get('mesh_weight', .25))
-        elif args.task == 'occ':
-            from .occupancy import RayOccupancyDataset
-            extra = dict(type=RayOccupancyDataset, z_bins=cfg.z_bins, bev_step=cfg.bev_step,
-                         occ_mode=cfg.occ_mode, sensor_height=cfg.get('sensor_height'),
-                         ground_tolerance=cfg.get('ground_tolerance', .18),
-                         occ_sweeps=cfg.get('occ_sweeps', 0), dense_occ=cfg.get('dense_occ', False),
-                         max_age_us=cfg.get('max_age_us', 2000000), ground_radius=cfg.get('ground_radius', 1.6),
-                         history_weight=cfg.get('history_weight', .5),
-                         fill_weight=cfg.get('fill_weight', 0.))
-        ds = build_dataset(dict(**extra, root=args.data, split=split,
-                                training=training, train_limit=cfg.get('overfit_frames', 0) if training else 0,
-                                image_aug=cfg.get('image_aug'),
-                                grid_mask=cfg.get('grid_mask'),
-                                bev_aug=cfg.get('bev_aug'), lidar_dim=args.lidar_dim,
-                                depth=cfg.depth if cfg.get('depth_weight', 0.) else None,
-                                classes=cfg.classes, single_class=cfg.single_class,
-                                cameras=cameras, pc_range=cfg.pc_range, max_objs=cfg.max_objs,
-                                input_size=cfg.input_size, inference=args.command == 'predict'))
+        ds = make_dataset(cfg, args.data, split, cameras, training, args.command == 'predict')
         if len(ds):
             expected = cfg.get('coordinate_frame', 'lidar' if state is not None else ds.coordinate_frame)
             if ds.coordinate_frame != expected:

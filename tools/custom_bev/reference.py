@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from mmdet3d.models import build_detector
 
+from custom_bev.views import view_options
 from custom_bev.dataset import LidarFrameDataset, collate, public_boxes, to_device
 from custom_bev.model import configure_occ_inference, detector_config
 from custom_bev.occupancy import RayOccupancyDataset
@@ -42,6 +43,7 @@ def capture(task, args):
     if task == 'occ' and cfg.get('occ_mode') in ('three', 'semantic'):
         configure_occ_inference()
     if (s['cameras'] != meta['cameras'] or cfg.classes != meta['classes']
+            or cfg.get('supervision_cameras') != meta.get('supervision_cameras')
             or s['epoch'] != meta['epoch'] or cfg.task != task):
         raise ValueError('Check model, class list and camera order')
     model = build_detector(detector_config(cfg))
@@ -49,7 +51,8 @@ def capture(task, args):
     model.eval().to(args.device)
     dataset = dict(root=args.data, split=args.split, classes=cfg.classes,
                    cameras=s['cameras'], input_size=cfg.input_size, pc_range=cfg.pc_range,
-                   max_objs=cfg.max_objs, single_class=cfg.single_class, inference=not args.labels)
+                   max_objs=cfg.max_objs, single_class=cfg.single_class, inference=not args.labels,
+                   **view_options(cfg))
     heads = {}
     if task == 'occ':
         if meta.get('occ_mode', 'binary') != cfg.get('occ_mode', 'binary'):

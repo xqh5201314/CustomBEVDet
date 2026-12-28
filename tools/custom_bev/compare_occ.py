@@ -18,6 +18,7 @@ from custom_bev.occ_metrics import confusion, decode_occupancy, occ_summary
 from custom_bev.occupancy import RayOccupancyDataset, ray_labels
 from custom_bev.resume import data_fingerprint
 from custom_bev.taxonomy import UNKNOWN
+from custom_bev.views import mask_voxels, view_options
 
 
 def assert_common_grid(reference, cfg):
@@ -48,8 +49,11 @@ def point_truth(ds, i, frame):
                             ds.root / frame['point_semantics'], semantic=True)
     labels = np.where(sem == UNKNOWN, UNKNOWN, np.where(np.isin(sem, (11, 12, 13)), 1, 2)).astype('u1')
     transform = ds.lidar_transforms[i]
-    return ray_labels(transform_points(points, transform), ds.lower, ds.step, ds.shape,
-                      transform[:3, 3], hit_classes=labels)
+    target = ray_labels(transform_points(points, transform), ds.lower, ds.step, ds.shape,
+                        transform[:3, 3], hit_classes=labels)
+    if getattr(ds, 'supervision_cameras', None):
+        mask_voxels(target, ds.lower, ds.step, ds.views[i])
+    return target
 
 
 def load_runs(args):
@@ -89,7 +93,7 @@ def load_runs(args):
     common = dict(root=args.data, classes=cfg.classes, cameras=cameras, input_size=cfg.input_size,
                   pc_range=cfg.pc_range, lidar_dim=cfg.lidar_dim, bev_step=cfg.bev_step,
                   z_bins=cfg.z_bins, occ_mode='three', sensor_height=cfg.sensor_height,
-                  ground_tolerance=cfg.ground_tolerance)
+                  ground_tolerance=cfg.ground_tolerance, **view_options(cfg))
     ds = RayOccupancyDataset(split='val', **common)
     # The dense group also reads historical scans and boxes, so its fingerprint
     # legitimately differs. Rebuild both against this one ordered manifest.

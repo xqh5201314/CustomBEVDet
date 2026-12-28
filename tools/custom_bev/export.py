@@ -127,6 +127,8 @@ def main():
                 dims=[model.view.nx, model.view.ny, cfg.z_bins],
                 depth=cfg.depth, bins=model.view.bins, output_names=names,
                 supervised=state['supervised'])
+    if cfg.get('supervision_cameras'):
+        info['supervision_cameras'] = cfg.supervision_cameras
     if 'selection' in state:
         info['selection'] = state['selection']
     if task == 'det':

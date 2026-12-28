@@ -12,7 +12,8 @@ from nuscenes.eval.common.data_classes import EvalBoxes
 from nuscenes.eval.common.utils import center_distance
 from nuscenes.eval.detection.algo import accumulate, calc_ap, calc_tp
 
-from .geometry import grid_annotations, read_box, read_json, write_json
+from .views import projections, view_objects
+from .geometry import calibration_for, grid_frame, grid_annotations, read_box, read_json, write_json
 
 CONFIG = config_factory('detection_cvpr_2019')
 ERRORS = dict(mATE='trans_err', mASE='scale_err', mAOE='orient_err',
@@ -36,12 +37,20 @@ def predicted_attribute(name, velocity):
     return ''
 
 
-def ground_truth(root, split):
+def ground_truth(root, split, supervision_cameras=None):
     root = Path(root)
     for frame in read_json(root / 'frames.json'):
         if split == 'all' or frame.get('split', 'train') == split:
-            yield dict(scene=frame.get('scene'), timestamp=frame['timestamp'],
-                       objects=grid_annotations(root, frame))
+            calib = calibration_for(root, frame, optional=True)
+            views = projections(root, frame, supervision_cameras, calib)
+            record = dict(scene=frame.get('scene'), timestamp=frame['timestamp'],
+                          objects=view_objects(grid_annotations(root, frame), views))
+            if grid_frame(calib) == 'ego':
+                record['coordinate_frame'] = 'ego'
+            if views:
+                # Carry the same projection for external, potentially unfiltered predictions.
+                record['_views'] = views
+            yield record
 
 
 def index_frames(frames):
@@ -122,6 +131,10 @@ def score_records(truth, predictions, classes, pc_range, single_class=False,
         raise ValueError('Expected class or grid range mode')
     ranges = {c: CONFIG.class_range[c] for c in classes
               if range_mode == 'class' and c in CONFIG.class_range}
+    truth = list(truth)
+    coordinates = {frame.get('coordinate_frame', 'lidar') for frame in truth}
+    if len(coordinates) > 1:
+        raise ValueError('Cannot score multiple coordinate frames together')
     gt, pred = index_frames(truth), index_frames(predictions)
     if not gt:
         raise ValueError('Empty evaluation split')
@@ -131,6 +144,7 @@ def score_records(truth, predictions, classes, pc_range, single_class=False,
     gt_boxes, pred_boxes = EvalBoxes(), EvalBoxes()
     filtered = dict(gt=Counter(), predictions=Counter())
     for i, key in enumerate(gt):
+        pred[key] = view_objects(pred[key], truth[i].get('_views'))
         for source, destination, label in ((gt, gt_boxes, 'gt'), (pred, pred_boxes, 'predictions')):
             try:
                 boxes = convert(source[key], str(i), classes, limits, single_class,
@@ -180,7 +194,7 @@ def score_records(truth, predictions, classes, pc_range, single_class=False,
     return dict(mAP=m_ap, NDS=combined if len(scores) == len(ERRORS) else None,
                 NDS_custom=combined, **averages, tp_scores=scores, frames=len(gt),
                 gt=len(all_gt), predictions=len(all_pred), filtered=filtered, per_class=per_class,
-                protocol=dict(coordinates='lidar', pc_range=limits.tolist(), range_mode=range_mode,
+                protocol=dict(coordinates=coordinates.pop(), pc_range=limits.tolist(), range_mode=range_mode,
                               class_radius_m=ranges, classes=evaluated, single_class=single_class,
                               include_empty_classes=include_empty_classes, ap_weight=weight,
                               distance_m=CONFIG.dist_ths, tp_distance_m=CONFIG.dist_th_tp,
@@ -195,7 +209,7 @@ def summary(report):
 
 def score_dataset(ds, predictions, output, curves_path=None):
     curves = {} if curves_path else None
-    truth = ground_truth(ds.root, ds.split)
+    truth = ground_truth(ds.root, ds.split, getattr(ds, 'supervision_cameras', None))
     if getattr(ds, 'train_limit', 0):
         truth = islice(truth, ds.train_limit)
     report = score_records(truth, predictions, ds.CLASSES,
@@ -229,7 +243,8 @@ def main():
     single = args.single_class or (not args.classes and config.get('single_class', False))
     classes = ['obstacle'] if single else (args.classes or config['classes'])
     curves = {}
-    report = score_records(ground_truth(args.data, args.split), read_json(args.predictions),
+    names = config.get('supervision_cameras', config.get('cameras'))
+    report = score_records(ground_truth(args.data, args.split, names), read_json(args.predictions),
                            classes, config['pc_range'], single, args.range_mode,
                            args.include_empty_classes, curves)
     write_json(args.work_dir / 'nuscenes_metrics.json', report)

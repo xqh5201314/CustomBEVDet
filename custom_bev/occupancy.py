@@ -16,6 +16,7 @@ from .cloud import read_scan
 from .ground import ground_hits
 from .preview import put
 from .train import loader
+from .views import mask_voxels
 
 
 @njit
@@ -94,7 +95,7 @@ def inside_boxes(points, boxes, padding):
     return mask
 
 
-def merge_occupancy(reference, history, history_weight, fill_weight, blocked=None):
+def merge_occupancy(reference, history, history_weight, fill_weight, blocked=None, source=None):
     """Current measurement > unambiguous history > local surface hypothesis."""
     target = reference.copy()
     weight = (reference != 255).astype(np.float32)
@@ -110,6 +111,8 @@ def merge_occupancy(reference, history, history_weight, fill_weight, blocked=Non
         extra &= ~blocked
     target[extra] = seen[extra]
     weight[extra] = history_weight
+    if source is not None:
+        source[extra] = 2
     filled = 0
     if fill_weight:
         ground = surface_gaps(reference)
@@ -117,6 +120,8 @@ def merge_occupancy(reference, history, history_weight, fill_weight, blocked=Non
         gaps = (ground ^ obstacle) & (seen == 255)
         target[gaps] = 1 + obstacle[gaps]
         weight[gaps] = fill_weight
+        if source is not None:
+            source[gaps] = 4
         filled = int(gaps.sum())
     stats = dict(reference_free=int((reference == 0).sum()),
                  reference_occupied=int(((reference == 1) | (reference == 2)).sum()), sweeps_used=count,
@@ -285,6 +290,7 @@ class RayOccupancyDataset(LidarFrameDataset):
                                 min_range=scale, hit_classes=hits)
             if not np.any((target == 1) | (target == 2)):
                 raise ValueError(f'{frame["timestamp"]}: no in-range LiDAR returns')
+            views = self.target_views(index, bev)
             if self.training:
                 if preview:
                     sample['occ_reference'] = target
@@ -296,10 +302,29 @@ class RayOccupancyDataset(LidarFrameDataset):
                 else:
                     blocked = self._foreground(frame, target, matrix, scale) if index in self.history else None
                     history = self._history_labels(index, bev, scale)
+                    source = (target != 255).astype('u1') if views else None
                     target, weight, stats = merge_occupancy(
-                        target, history, self.history_weight, self.fill_weight, blocked)
+                        target, history, self.history_weight, self.fill_weight, blocked, source)
                 sample['occ_weight'] = torch.from_numpy(weight)
                 sample['img_metas']['occ_stats'] = stats
+            if views:
+                mask_voxels(target, self.lower, self.step, views)
+                if self.training:
+                    ignored = target == 255
+                    weight[ignored] = 0
+                    source[ignored] = 0
+                    if preview:
+                        sample['occ_reference'][ignored] = 255
+                    # Coverage must use the same frustum for the current and fused scans.
+                    history = (source == 2) | (source == 3)
+                    stats.update(reference_free=int(((source == 1) & (target == 0)).sum()),
+                                 reference_occupied=int(((source == 1) & (target > 0)).sum()),
+                                 history_free=int((history & (target == 0)).sum()),
+                                 history_occupied=int((history & (target > 0)).sum()),
+                                 surface_filled=int((source == 4).sum()))
+                    if self.dense_occ:
+                        stats.update(static_voxels=int((source == 2).sum()),
+                                     dynamic_voxels=int((source == 3).sum()))
             sample['occ'] = torch.from_numpy(target)
         return sample
 
@@ -381,6 +406,12 @@ def evaluate_occupancy(ds, cfg, args, device, state):
             idx = meta['index']
             pred = decode_occupancy(scores[i], threshold)
             extra = dict(prediction=pred, class_names=names) if names else {}
+            if ds.views[idx]:
+                # Preserve raw predictions for export comparisons. Consumers can mask
+                # unsupported cells even when no LiDAR was collected at inference.
+                fov = np.zeros_like(pred)
+                mask_voxels(fov, ds.lower, ds.step, ds.views[idx])
+                extra.update(mask_fov=fov != 255, supervision_cameras=ds.supervision_cameras)
             np.savez_compressed(str(out / f'{idx:06d}.npz'), probability=scores[i],
                                 step_xyz=ds.step, lower_xyz=ds.lower, timestamp=meta['timestamp'],
                                 coordinate_frame=ds.coordinate_frame, lidar_to_grid=ds.lidar_transforms[idx],
@@ -389,6 +420,8 @@ def evaluate_occupancy(ds, cfg, args, device, state):
             if target is not None:
                 matrix += confusion(target, pred, n)
                 pred[target == 255] = 255
+            elif 'mask_fov' in extra:
+                pred[~extra['mask_fov']] = 255
             if idx == args.index:
                 path = args.work_dir / f'{args.command}.png'
                 if ds.semantic:

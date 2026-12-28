@@ -41,6 +41,8 @@ case "${1:-help}" in
     bash run.sh train
     bash run.sh eval --checkpoint work_dirs/mini/best.pth
     ;;
+  train-views) shift; exec bash tools/custom_bev/train_views.sh "$@" ;;
+  compare-views) shift; exec "$PYTHON_BIN" -u -m custom_bev.view_report "$@" ;;
   report) shift; exec "$PYTHON_BIN" -u -m custom_bev.report "$@" ;;
   score) shift; exec "$PYTHON_BIN" -u -m custom_bev.detection_metrics "$@" ;;
   export-ego) shift; exec "$PYTHON_BIN" -u -m custom_bev.export_ego "$@" ;;
@@ -53,5 +55,5 @@ case "${1:-help}" in
   audit-occ) shift; exec "$PYTHON_BIN" -u -m tools.custom_bev.audit_semantic "$@" ;;
   check|train|eval|predict) exec "$PYTHON_BIN" -u -m custom_bev.main "$@" ;;
   test) shift; exec "$PYTHON_BIN" -m pytest -q tests "$@" ;;
-  *) echo "Usage: bash run.sh {demo|family|sparse4d|export-ego|export|prepare-occ|compare-occ|audit-dense|audit-ego|audit-occ|check|train|eval|predict|score|report|test|quantize|audit-layers|search-mixed|verify-release|package} [--help]" ;;
+  *) echo "Usage: bash run.sh {demo|family|sparse4d|export-ego|export|prepare-occ|train-views|compare-views|compare-occ|audit-dense|audit-ego|audit-occ|check|train|eval|predict|score|report|test|quantize|audit-layers|search-mixed|verify-release|package} [--help]" ;;
 esac

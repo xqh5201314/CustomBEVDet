@@ -14,6 +14,7 @@ from mmdet3d.models import build_head
 from scipy.optimize import linear_sum_assignment
 
 from custom_bev.dataset import public_boxes
+from custom_bev.views import in_view
 from custom_bev.detection_metrics import ground_truth, score_records, summary
 from custom_bev.evaluate import match, metrics, objects
 from custom_bev.geometry import wrap, write_json
@@ -159,7 +160,7 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
     totals = {name: Counter() if task == 'det' else np.zeros((n, n), np.int64) for name in BACKENDS}
     records = {name: [] for name in BACKENDS}
     if args.labels and task == 'det':
-        truth = list(ground_truth(args.data, args.split))
+        truth = list(ground_truth(args.data, args.split, meta.get('supervision_cameras')))
         require(len(truth) == frames, 'Ground truth split length mismatch')
     count = 0
     for i in range(frames):
@@ -234,6 +235,9 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
                 if task == 'occ':
                     totals[name] += confusion(ref['target'], output, n)
                 else:
+                    # Apply the GT mask only after raw and decoded alignment.
+                    if '_views' in truth[i]:
+                        output = output[in_view(output[:, 2:5], truth[i]['_views'])]
                     totals[name].update(match(ref['gt'], ref['labels'], output[:, 2:], output[:, 0], output[:, 1]))
                     require(truth[i]['timestamp'] == stamp, 'GT timestamp mismatch')
                     labels = output[:, 0].astype(int)

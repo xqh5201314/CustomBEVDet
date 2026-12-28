@@ -9,6 +9,7 @@ from scipy.ndimage import affine_transform
 
 from .dataset import LidarFrameDataset
 from .geometry import check_grid_frame
+from .views import mask_voxels
 from .taxonomy import FREE, SEMANTIC_CLASSES, UNKNOWN, grid_params, label_path
 
 
@@ -120,10 +121,24 @@ class SemanticOccupancyDataset(LidarFrameDataset):
         if not self.with_target:
             return sample
         frame = self.records[index][0]
+        views = self.views[index]
+        rebuild = views and self.occ_mask == 'camera'
         target, source = read_grid(
-            label_path(self.root, frame), frame, self.shape, self.lower, self.step, self.occ_mask,
+            label_path(self.root, frame), frame, self.shape, self.lower, self.step,
+            'all' if rebuild else self.occ_mask,
             self.coordinate_frame, self.lidar_transforms[index]
         )
+        if rebuild:
+            # Precomputed camera masks combine all views, including unselected ones.
+            from .voxel_geometry import camera_visibility
+            calib = dict(zip(self.cameras, self.records[index][1]))
+            selected = [(*calib[name], h, w)
+                        for name, (_, w, h) in zip(self.supervision_cameras, views)]
+            target[~camera_visibility(target, self.lower, self.step, selected)] = UNKNOWN
+        elif views:
+            mask_voxels(target, self.lower, self.step, views)
+        if views:
+            source[target == UNKNOWN] = 0
         if self.training:
             target = warp_grid(target, bev, self.lower, self.step, UNKNOWN)
             source = warp_grid(source, bev, self.lower, self.step, 0)
