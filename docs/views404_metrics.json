@@ -1,0 +1,1225 @@
+{
+  "epoch": 8,
+  "epochs": 8,
+  "xy": [
+    0.0,
+    -25.6,
+    51.2,
+    25.6
+  ],
+  "step": 0.4,
+  "seed": 42,
+  "supervision": [
+    "CAM_FRONT"
+  ],
+  "det": {
+    "mono": {
+      "peak_by_metric": {
+        "mAP": {
+          "epoch": 8,
+          "value": 0.00974930681217854
+        },
+        "NDS": {
+          "epoch": 5,
+          "value": 0.06907901976347115
+        }
+      },
+      "cameras": [
+        "CAM_FRONT"
+      ],
+      "fingerprint": "432e2fe4c9d083b7f675711bbb92de585dfe9f6a1015e68304bb6a79b049fffa",
+      "train_frames": 323,
+      "val_frames": 81,
+      "epoch": 8,
+      "seconds": 188.41,
+      "updates": 648,
+      "skipped": 0,
+      "best_epoch": 8,
+      "best_metrics": {
+        "gt": 862,
+        "predicted": 2460,
+        "matches": 251,
+        "precision": 0.10203252032520325,
+        "recall": 0.29118329466357307,
+        "mean_center_error_m": 1.3126352936830892,
+        "mean_yaw_error_rad": 1.5365701229982331,
+        "mean_velocity_error_mps": 0.6499102857634426,
+        "mAP": 0.00974930681217854,
+        "NDS": 0.040612935702541444,
+        "NDS_custom": 0.040612935702541444,
+        "mATE": 1.043130065468093,
+        "mASE": 0.8793032167595234,
+        "mAOE": 1.1071612183817319,
+        "mAVE": 0.9319517321921162,
+        "mAAE": 0.8313622280838386
+      },
+      "scores": {
+        "mAP": 0.00974930681217854,
+        "NDS": 0.040612935702541444,
+        "NDS_custom": 0.040612935702541444,
+        "mATE": 1.043130065468093,
+        "mASE": 0.8793032167595234,
+        "mAOE": 1.1071612183817319,
+        "mAVE": 0.9319517321921162,
+        "mAAE": 0.8313622280838386,
+        "tp_scores": {
+          "mATE": 0.0,
+          "mASE": 0.12069678324047661,
+          "mAOE": 0.0,
+          "mAVE": 0.06804826780788376,
+          "mAAE": 0.16863777191616136
+        },
+        "frames": 81,
+        "gt": 826,
+        "predictions": 2387,
+        "filtered": {
+          "gt": {
+            "outside_radius": 36,
+            "outside_grid": 134
+          },
+          "predictions": {
+            "predicted_attributes_from_speed": 2249,
+            "outside_radius": 73
+          }
+        },
+        "per_class": {
+          "car": {
+            "gt": 490,
+            "predictions": 2204,
+            "labeled": {
+              "mATE": 490,
+              "mASE": 490,
+              "mAOE": 490,
+              "mAVE": 489,
+              "mAAE": 490
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.004057400954574878,
+              "2.0": 0.0531002051049107,
+              "4.0": 0.17682575743279938
+            },
+            "tp_errors": {
+              "mATE": 1.258780392808559,
+              "mASE": 0.27581930055714,
+              "mAOE": 1.5358060919086596,
+              "mAVE": 0.6597586609605812,
+              "mAAE": 0.1568111404191932
+            },
+            "max_recall_grid_2m": 0.48,
+            "AP_mean": 0.05849584087307124
+          },
+          "truck": {
+            "gt": 22,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 22,
+              "mASE": 22,
+              "mAOE": 22,
+              "mAVE": 22,
+              "mAAE": 22
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "construction_vehicle": {
+            "gt": 0,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "bus": {
+            "gt": 0,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "trailer": {
+            "gt": 0,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "barrier": {
+            "gt": 0,
+            "predictions": 7,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": null,
+              "mAAE": null
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "motorcycle": {
+            "gt": 78,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 78,
+              "mASE": 78,
+              "mAOE": 78,
+              "mAVE": 78,
+              "mAAE": 78
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "bicycle": {
+            "gt": 7,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 7,
+              "mASE": 7,
+              "mAOE": 7,
+              "mAVE": 7,
+              "mAAE": 7
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "pedestrian": {
+            "gt": 221,
+            "predictions": 45,
+            "labeled": {
+              "mATE": 221,
+              "mASE": 221,
+              "mAOE": 221,
+              "mAVE": 221,
+              "mAAE": 221
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.06,
+            "AP_mean": 0.0
+          },
+          "traffic_cone": {
+            "gt": 8,
+            "predictions": 131,
+            "labeled": {
+              "mATE": 8,
+              "mASE": 8,
+              "mAOE": 8,
+              "mAVE": 8,
+              "mAAE": 0
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": null,
+              "mAVE": null,
+              "mAAE": null
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          }
+        },
+        "protocol": {
+          "coordinates": "ego",
+          "pc_range": [
+            0.0,
+            -25.6,
+            -5.0,
+            51.2,
+            25.6,
+            3.0
+          ],
+          "range_mode": "class",
+          "class_radius_m": {
+            "car": 50,
+            "truck": 50,
+            "construction_vehicle": 50,
+            "bus": 50,
+            "trailer": 50,
+            "barrier": 30,
+            "motorcycle": 40,
+            "bicycle": 40,
+            "pedestrian": 40,
+            "traffic_cone": 30
+          },
+          "classes": [
+            "car",
+            "truck",
+            "motorcycle",
+            "bicycle",
+            "pedestrian",
+            "traffic_cone"
+          ],
+          "single_class": false,
+          "include_empty_classes": false,
+          "ap_weight": 5,
+          "distance_m": [
+            0.5,
+            1.0,
+            2.0,
+            4.0
+          ],
+          "tp_distance_m": 2.0,
+          "min_recall": 0.1,
+          "min_precision": 0.1,
+          "max_predictions_per_frame": 500,
+          "attributes": "explicit or MMDet3D speed heuristic for predictions"
+        }
+      },
+      "curves": {
+        "mAP": [
+          0.0,
+          0.00011632581835332794,
+          4.915040488517191e-05,
+          0.002120633077077071,
+          0.007418230265002317,
+          0.006110158983458202,
+          0.008795030714553688,
+          0.00974930681217854
+        ],
+        "NDS": [
+          0.02726126118431632,
+          0.047673058353050614,
+          0.04471338359108117,
+          0.03777990759469197,
+          0.06907901976347115,
+          0.04262088947135868,
+          0.04054769262557874,
+          0.040612935702541444
+        ]
+      },
+      "losses": {
+        "train": [
+          18.096939148917656,
+          5.598496155104032,
+          5.085099598202543,
+          4.681093614536912,
+          4.284595049571696,
+          3.920294342395322,
+          3.6573302672005292,
+          3.3966573620728293
+        ],
+        "val": [
+          4.361532009678123,
+          3.904490882967725,
+          3.7835605836208956,
+          3.7488789271425316,
+          3.6867240292054637,
+          3.917644996334005,
+          4.022964940946779,
+          4.151278509401981
+        ]
+      }
+    },
+    "six": {
+      "peak_by_metric": {
+        "mAP": {
+          "epoch": 8,
+          "value": 0.0053115886920465484
+        },
+        "NDS": {
+          "epoch": 4,
+          "value": 0.045192913380170514
+        }
+      },
+      "cameras": [
+        "CAM_FRONT_LEFT",
+        "CAM_FRONT",
+        "CAM_FRONT_RIGHT",
+        "CAM_BACK_LEFT",
+        "CAM_BACK",
+        "CAM_BACK_RIGHT"
+      ],
+      "fingerprint": "d1f2f02de72f6a20fcc52c27f083fc6cd9c158e438d9a94f755c6ba143518cc3",
+      "train_frames": 323,
+      "val_frames": 81,
+      "epoch": 8,
+      "seconds": 280.23,
+      "updates": 648,
+      "skipped": 0,
+      "best_epoch": 8,
+      "best_metrics": {
+        "gt": 862,
+        "predicted": 2518,
+        "matches": 216,
+        "precision": 0.0857823669579031,
+        "recall": 0.2505800464037123,
+        "mean_center_error_m": 1.3306321327540058,
+        "mean_yaw_error_rad": 1.5711609648496885,
+        "mean_velocity_error_mps": 0.5877663331295818,
+        "mAP": 0.0053115886920465484,
+        "NDS": 0.04062056680062853,
+        "NDS_custom": 0.04062056680062853,
+        "mATE": 1.0505156358486518,
+        "mASE": 0.8752492885327708,
+        "mAOE": 1.1126011152930886,
+        "mAVE": 0.9083426102605039,
+        "mAAE": 0.8367603766606727
+      },
+      "scores": {
+        "mAP": 0.0053115886920465484,
+        "NDS": 0.04062056680062853,
+        "NDS_custom": 0.04062056680062853,
+        "mATE": 1.0505156358486518,
+        "mASE": 0.8752492885327708,
+        "mAOE": 1.1126011152930886,
+        "mAVE": 0.9083426102605039,
+        "mAAE": 0.8367603766606727,
+        "tp_scores": {
+          "mATE": 0.0,
+          "mASE": 0.12475071146722916,
+          "mAOE": 0.0,
+          "mAVE": 0.09165738973949611,
+          "mAAE": 0.1632396233393273
+        },
+        "frames": 81,
+        "gt": 826,
+        "predictions": 2488,
+        "filtered": {
+          "gt": {
+            "outside_radius": 36,
+            "outside_grid": 134
+          },
+          "predictions": {
+            "predicted_attributes_from_speed": 2381,
+            "outside_radius": 30
+          }
+        },
+        "per_class": {
+          "car": {
+            "gt": 490,
+            "predictions": 2327,
+            "labeled": {
+              "mATE": 490,
+              "mASE": 490,
+              "mAOE": 490,
+              "mAVE": 489,
+              "mAAE": 490
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0008187059997138105,
+              "2.0": 0.028121117511811695,
+              "4.0": 0.09853830509759166
+            },
+            "tp_errors": {
+              "mATE": 1.3030938150919114,
+              "mASE": 0.2514957311966254,
+              "mAOE": 1.5630055764654431,
+              "mAVE": 0.5417130513025196,
+              "mAAE": 0.1838018833033642
+            },
+            "max_recall_grid_2m": 0.4,
+            "AP_mean": 0.03186953215227929
+          },
+          "truck": {
+            "gt": 22,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 22,
+              "mASE": 22,
+              "mAOE": 22,
+              "mAVE": 22,
+              "mAAE": 22
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "construction_vehicle": {
+            "gt": 0,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "bus": {
+            "gt": 0,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "trailer": {
+            "gt": 0,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "barrier": {
+            "gt": 0,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 0,
+              "mASE": 0,
+              "mAOE": 0,
+              "mAVE": 0,
+              "mAAE": 0
+            },
+            "included": false,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": null,
+              "mAAE": null
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "motorcycle": {
+            "gt": 78,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 78,
+              "mASE": 78,
+              "mAOE": 78,
+              "mAVE": 78,
+              "mAAE": 78
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "bicycle": {
+            "gt": 7,
+            "predictions": 0,
+            "labeled": {
+              "mATE": 7,
+              "mASE": 7,
+              "mAOE": 7,
+              "mAVE": 7,
+              "mAAE": 7
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          },
+          "pedestrian": {
+            "gt": 221,
+            "predictions": 54,
+            "labeled": {
+              "mATE": 221,
+              "mASE": 221,
+              "mAOE": 221,
+              "mAVE": 221,
+              "mAAE": 221
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": 1.0,
+              "mAVE": 1.0,
+              "mAAE": 1.0
+            },
+            "max_recall_grid_2m": 0.08,
+            "AP_mean": 0.0
+          },
+          "traffic_cone": {
+            "gt": 8,
+            "predictions": 107,
+            "labeled": {
+              "mATE": 8,
+              "mASE": 8,
+              "mAOE": 8,
+              "mAVE": 8,
+              "mAAE": 0
+            },
+            "included": true,
+            "AP": {
+              "0.5": 0.0,
+              "1.0": 0.0,
+              "2.0": 0.0,
+              "4.0": 0.0
+            },
+            "tp_errors": {
+              "mATE": 1.0,
+              "mASE": 1.0,
+              "mAOE": null,
+              "mAVE": null,
+              "mAAE": null
+            },
+            "max_recall_grid_2m": 0.0,
+            "AP_mean": 0.0
+          }
+        },
+        "protocol": {
+          "coordinates": "ego",
+          "pc_range": [
+            0.0,
+            -25.6,
+            -5.0,
+            51.2,
+            25.6,
+            3.0
+          ],
+          "range_mode": "class",
+          "class_radius_m": {
+            "car": 50,
+            "truck": 50,
+            "construction_vehicle": 50,
+            "bus": 50,
+            "trailer": 50,
+            "barrier": 30,
+            "motorcycle": 40,
+            "bicycle": 40,
+            "pedestrian": 40,
+            "traffic_cone": 30
+          },
+          "classes": [
+            "car",
+            "truck",
+            "motorcycle",
+            "bicycle",
+            "pedestrian",
+            "traffic_cone"
+          ],
+          "single_class": false,
+          "include_empty_classes": false,
+          "ap_weight": 5,
+          "distance_m": [
+            0.5,
+            1.0,
+            2.0,
+            4.0
+          ],
+          "tp_distance_m": 2.0,
+          "min_recall": 0.1,
+          "min_precision": 0.1,
+          "max_predictions_per_frame": 500,
+          "attributes": "explicit or MMDet3D speed heuristic for predictions"
+        }
+      },
+      "curves": {
+        "mAP": [
+          0.00039762830873772584,
+          0.0,
+          2.3841252626513547e-05,
+          0.0008679752423122701,
+          0.0031308560464991704,
+          0.004555817931716053,
+          0.005092563244135634,
+          0.0053115886920465484
+        ],
+        "NDS": [
+          0.03152621075352626,
+          0.037624406373073474,
+          0.029890405301021872,
+          0.045192913380170514,
+          0.041736377144269796,
+          0.04211776447020533,
+          0.040655783364335216,
+          0.04062056680062853
+        ]
+      },
+      "losses": {
+        "train": [
+          17.91939269204627,
+          5.640744371679914,
+          5.1633777426492315,
+          4.838409379539844,
+          4.45719211684661,
+          4.137211122010884,
+          3.8819678427634225,
+          3.6644897084487114
+        ],
+        "val": [
+          4.2430764304267035,
+          3.989927480250229,
+          3.939667569266425,
+          3.855283937336486,
+          4.089798498668788,
+          3.977276431189643,
+          3.9987383933714877,
+          4.057305522906927
+        ]
+      }
+    }
+  },
+  "occ": {
+    "mono": {
+      "peak_by_metric": {
+        "miou": {
+          "epoch": 1,
+          "value": 0.37259061163862556
+        },
+        "obstacle_iou": {
+          "epoch": 8,
+          "value": 0.043092445625626995
+        },
+        "ground_iou": {
+          "epoch": 5,
+          "value": 0.22339433282966778
+        },
+        "free_iou": {
+          "epoch": 1,
+          "value": 0.9096475823911475
+        }
+      },
+      "cameras": [
+        "CAM_FRONT"
+      ],
+      "fingerprint": "08c6d39a1a4615bda479b6739fbfdacb33bdd5d5c9a72fba6f6a8ac103fac6b9",
+      "train_frames": 323,
+      "val_frames": 81,
+      "epoch": 8,
+      "seconds": 222.03,
+      "updates": 648,
+      "skipped": 0,
+      "best_epoch": 1,
+      "best_metrics": {
+        "observed": 2523785,
+        "tp": 29585,
+        "fp": 173833,
+        "fn": 51524,
+        "occupied_iou": 0.11604600262020381,
+        "class_names": [
+          "free",
+          "ground",
+          "obstacle"
+        ],
+        "confusion_matrix": [
+          [
+            2268843,
+            99329,
+            74504
+          ],
+          [
+            5282,
+            24633,
+            344
+          ],
+          [
+            46242,
+            1981,
+            2627
+          ]
+        ],
+        "free_iou": 0.9096475823911475,
+        "ground_iou": 0.187224954206538,
+        "obstacle_iou": 0.02089929831819122,
+        "miou": 0.37259061163862556,
+        "miou_without_free": 0.10406212626236461
+      },
+      "scores": {
+        "observed": 2523785,
+        "tp": 44599,
+        "fp": 410902,
+        "fn": 36510,
+        "occupied_iou": 0.09064634733776278,
+        "class_names": [
+          "free",
+          "ground",
+          "obstacle"
+        ],
+        "confusion_matrix": [
+          [
+            2031774,
+            82521,
+            328381
+          ],
+          [
+            3971,
+            24733,
+            1555
+          ],
+          [
+            32539,
+            1902,
+            16409
+          ]
+        ],
+        "free_iou": 0.8195327014592693,
+        "ground_iou": 0.21566592839329624,
+        "obstacle_iou": 0.043092445625626995,
+        "miou": 0.3594303584927308,
+        "miou_without_free": 0.1293791870094616
+      },
+      "curves": {
+        "miou": [
+          0.37259061163862556,
+          0.3436755851542279,
+          0.3369660979989923,
+          0.3202978768842632,
+          0.35360907270534914,
+          0.3387220265979988,
+          0.35213728887658635,
+          0.3594303584927308
+        ],
+        "obstacle_iou": [
+          0.02089929831819122,
+          0.035138982201623835,
+          0.037929154700821074,
+          0.03750791357563755,
+          0.041792724341727754,
+          0.041729476471786514,
+          0.04051588317658918,
+          0.043092445625626995
+        ],
+        "ground_iou": [
+          0.187224954206538,
+          0.20387538491777502,
+          0.21461067366579178,
+          0.20190094654569735,
+          0.22339433282966778,
+          0.20142258005019928,
+          0.21716526336058256,
+          0.21566592839329624
+        ],
+        "free_iou": [
+          0.9096475823911475,
+          0.7920123883432848,
+          0.758358465630364,
+          0.7214847705314547,
+          0.795640160944652,
+          0.7730140232720105,
+          0.7987307200925872,
+          0.8195327014592693
+        ]
+      },
+      "losses": {
+        "train": [
+          2.2228686056639018,
+          1.5058252837266715,
+          1.268516560088001,
+          1.106185889096452,
+          0.9669717100013521,
+          0.8525283997272929,
+          0.7558858016327069,
+          0.698283665504987
+        ],
+        "val": [
+          0.7081549101405673,
+          0.6544506748517355,
+          0.632723993357317,
+          0.6313630357200717,
+          0.6016935573683845,
+          0.639103106878422,
+          0.6634482377105289,
+          0.6692441981515767
+        ]
+      }
+    },
+    "six": {
+      "peak_by_metric": {
+        "miou": {
+          "epoch": 1,
+          "value": 0.3832495853386479
+        },
+        "obstacle_iou": {
+          "epoch": 2,
+          "value": 0.043763879711946035
+        },
+        "ground_iou": {
+          "epoch": 8,
+          "value": 0.21968956908715945
+        },
+        "free_iou": {
+          "epoch": 1,
+          "value": 0.9229815088452076
+        }
+      },
+      "cameras": [
+        "CAM_FRONT_LEFT",
+        "CAM_FRONT",
+        "CAM_FRONT_RIGHT",
+        "CAM_BACK_LEFT",
+        "CAM_BACK",
+        "CAM_BACK_RIGHT"
+      ],
+      "fingerprint": "8d0c70cd90ad72f913c75e1b92325d213611f305f51189bb3bb2818b6dc847fd",
+      "train_frames": 323,
+      "val_frames": 81,
+      "epoch": 8,
+      "seconds": 333.44,
+      "updates": 648,
+      "skipped": 0,
+      "best_epoch": 1,
+      "best_metrics": {
+        "observed": 2523785,
+        "tp": 28592,
+        "fp": 139659,
+        "fn": 52517,
+        "occupied_iou": 0.12951152340918973,
+        "class_names": [
+          "free",
+          "ground",
+          "obstacle"
+        ],
+        "confusion_matrix": [
+          [
+            2303017,
+            86999,
+            52660
+          ],
+          [
+            5207,
+            24861,
+            191
+          ],
+          [
+            47310,
+            1697,
+            1843
+          ]
+        ],
+        "free_iou": 0.9229815088452076,
+        "ground_iou": 0.20899499810852842,
+        "obstacle_iou": 0.017772249062207694,
+        "miou": 0.3832495853386479,
+        "miou_without_free": 0.11338362358536806
+      },
+      "scores": {
+        "observed": 2523785,
+        "tp": 45971,
+        "fp": 469086,
+        "fn": 35138,
+        "occupied_iou": 0.08355401266823581,
+        "class_names": [
+          "free",
+          "ground",
+          "obstacle"
+        ],
+        "confusion_matrix": [
+          [
+            1973590,
+            78617,
+            390469
+          ],
+          [
+            4337,
+            24288,
+            1634
+          ],
+          [
+            30801,
+            1680,
+            18369
+          ]
+        ],
+        "free_iou": 0.7965044995306346,
+        "ground_iou": 0.21968956908715945,
+        "obstacle_iou": 0.04146941097588232,
+        "miou": 0.35255449319789217,
+        "miou_without_free": 0.1305794900315209
+      },
+      "curves": {
+        "miou": [
+          0.3832495853386479,
+          0.35415546887605615,
+          0.3341914721072973,
+          0.33040270599620486,
+          0.3405939783141672,
+          0.3381115814552873,
+          0.3456264774945758,
+          0.35255449319789217
+        ],
+        "obstacle_iou": [
+          0.017772249062207694,
+          0.043763879711946035,
+          0.03864863293880012,
+          0.037633731460309405,
+          0.04227740830534487,
+          0.03954370827560146,
+          0.04148146950913999,
+          0.04146941097588232
+        ],
+        "ground_iou": [
+          0.20899499810852842,
+          0.2151614949470373,
+          0.21331877174713637,
+          0.20944106143868507,
+          0.21920426678601732,
+          0.2078746297878695,
+          0.21901142067360152,
+          0.21968956908715945
+        ],
+        "free_iou": [
+          0.9229815088452076,
+          0.8035410319691851,
+          0.7506070116359554,
+          0.74413332508962,
+          0.7603002598511395,
+          0.766916406302391,
+          0.7763865423009859,
+          0.7965044995306346
+        ]
+      },
+      "losses": {
+        "train": [
+          2.2181248609495605,
+          1.5030664478662212,
+          1.2645785801181852,
+          1.1028845384024983,
+          0.9704858348834625,
+          0.8566513268202082,
+          0.761272596316441,
+          0.7041546907218248
+        ],
+        "val": [
+          0.7013491966106273,
+          0.6136528904791232,
+          0.606212854385376,
+          0.6235744651452995,
+          0.5998708951620408,
+          0.627065822666074,
+          0.645112790811209,
+          0.657109781547829
+        ]
+      }
+    }
+  },
+  "scenes": [
+    "scene-0103",
+    "scene-0916"
+  ]
+}
