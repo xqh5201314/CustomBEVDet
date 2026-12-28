@@ -115,6 +115,33 @@ def approximate_boxes(a, b, pair, supervised):
     return box_deltas(a[r], b[c], supervised)
 
 
+def voxel_examples(raw, predictions, target, frame, stamp, threshold, limit):
+    """Locate class flips without changing alignment thresholds or GT masking."""
+    if limit <= 0:
+        return []
+    disagree = ((predictions['pth'] != predictions['onnx'])
+                | (predictions['pth'] != predictions['engine']))
+    result = []
+    for index in np.flatnonzero(disagree)[:limit]:
+        pos = np.unravel_index(index, disagree.shape)
+        row = dict(frame=frame, timestamp=stamp, zyx=list(map(int, pos)),
+                   gt=None if target is None else int(target[pos]))
+        for backend in BACKENDS:
+            p = raw[backend]['probability'][0]
+            label = int(predictions[backend][pos])
+            if p.ndim == 3:
+                prob = float(p[pos])
+                row[backend] = dict(label=label, probability=prob, threshold=threshold,
+                                    margin=abs(prob - threshold))
+            else:
+                values = p[(slice(None),) + pos]
+                top = np.argsort(-values, kind='stable')[:2]
+                row[backend] = dict(label=label, probability=float(values[label]),
+                                    second=int(top[1]), margin=float(values[top[0]] - values[top[1]]))
+        result.append(row)
+    return result
+
+
 def validate(args, task, base=None, onnx_path=None, mixed=False):
     path = args.build / task
     base = path if base is None else base
@@ -127,7 +154,7 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
     require(frames > 0, 'No data')
     pairs = {f'{x}_vs_{y}': dict(max_abs={}, decoded_max={}, differing_voxels=0)
              for x, y in PAIRS}
-    errors, ids = [], []
+    errors, ids, examples = [], [], []
     n = {'three': 3, 'semantic': 18}.get(meta.get('occ_mode'), 2)
     totals = {name: Counter() if task == 'det' else np.zeros((n, n), np.int64) for name in BACKENDS}
     records = {name: [] for name in BACKENDS}
@@ -192,6 +219,8 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
             labels = np.fromfile(cpp / 'occupied.u8', dtype='u1')
             require(np.array_equal(labels, predictions['engine'].ravel()), 'C++ OCC decoder mismatch')
             count += labels.size
+            examples.extend(voxel_examples(raw, predictions, ref.get('target') if args.labels else None,
+                                           i, stamp, meta.get('threshold', .5), 16 - len(examples)))
             for x, y in PAIRS:
                 pair = pairs[f'{x}_vs_{y}']
                 flip = predictions[x] != predictions[y]
@@ -234,6 +263,8 @@ def validate(args, task, base=None, onnx_path=None, mixed=False):
                   epoch=meta['epoch'], pairs=pairs, **{'boxes' if task=='det' else 'voxels': count})
     if task == 'det':
         result['engine_decode'] = engine_decode
+    else:
+        result['voxel_mismatches'] = examples
     if n == 18:
         result.update(occ_mode='semantic', mask=meta['occ_mask'])
     if args.labels:

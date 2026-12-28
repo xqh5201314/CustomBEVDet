@@ -162,3 +162,26 @@ def test_same_engine_tensor_requires_ordered_boxes(tmp_path, monkeypatch, detect
         updated = validate.decode_onnx(head, raw)
         assert check(updated)['passed']
         assert not check(updated[:-1])['passed']
+
+
+@pytest.mark.parametrize('binary', [True, False])
+def test_voxel_mismatch_preserves_unobserved_ties_and_limits(binary):
+    from custom_bev.occ_metrics import decode_occupancy
+    from tools.custom_bev.validate import BACKENDS, voxel_examples
+    raw, predictions = {}, {}
+    for backend in BACKENDS:
+        value = .49999997 if backend == 'engine' else .5
+        prob = np.full((1, 1, 3), value, dtype=np.float32)
+        if not binary:
+            prob = np.stack([prob, 1 - prob, np.zeros_like(prob)])
+        raw[backend] = {'probability': prob[None]}
+        predictions[backend] = decode_occupancy(prob)
+    target = np.array([[[255, 1, 0]]])
+    rows = voxel_examples(raw, predictions, target, 6, 99, .5, 2)
+    assert len(rows) == 2 and rows[0]['gt'] == 255 and rows[1]['gt'] == 1
+    assert rows[0]['zyx'] == [0, 0, 0] and rows[1]['zyx'] == [0, 0, 1]
+    assert rows[0]['pth']['label'] != rows[0]['engine']['label']
+    assert rows[0]['pth']['margin'] == 0 and rows[0]['engine']['margin'] < 1e-6
+    assert voxel_examples(raw, predictions, None, 6, 99, .5, 1)[0]['gt'] is None
+    assert voxel_examples(raw, predictions, None, 6, 99, .5, 0) == []
+    json.dumps(rows, allow_nan=False)

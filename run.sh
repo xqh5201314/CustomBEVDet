@@ -8,6 +8,11 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export OPENBLAS_NUM_THREADS=1
 export MPLCONFIGDIR="${MPLCONFIGDIR:-$PWD/.cache/matplotlib}"
 mkdir -p "$MPLCONFIGDIR"
+if [[ ${1:-} == train ]]; then
+  # The TensorBoard bundled with the original vad environment uses older protobuf stubs.
+  export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION="${PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION:-python}"
+  export CUBLAS_WORKSPACE_CONFIG="${CUBLAS_WORKSPACE_CONFIG:-:4096:8}"
+fi
 case "${1:-help}" in
   sparse4d)
     shift
@@ -38,10 +43,15 @@ case "${1:-help}" in
     ;;
   report) shift; exec "$PYTHON_BIN" -u -m custom_bev.report "$@" ;;
   score) shift; exec "$PYTHON_BIN" -u -m custom_bev.detection_metrics "$@" ;;
+  export-ego) shift; exec "$PYTHON_BIN" -u -m custom_bev.export_ego "$@" ;;
   export) shift; exec "$PYTHON_BIN" -u -m custom_bev.export_mini "$@" ;;
   prepare-occ) shift; exec "$PYTHON_BIN" -u -m custom_bev.prepare_occ "$@" ;;
+  compare-occ) shift; export CUBLAS_WORKSPACE_CONFIG="${CUBLAS_WORKSPACE_CONFIG:-:4096:8}"
+    exec "$PYTHON_BIN" -u -m tools.custom_bev.compare_occ "$@" ;;
+  audit-dense) shift; exec "$PYTHON_BIN" -u -m tools.custom_bev.audit_dense "$@" ;;
+  audit-ego) shift; exec "$PYTHON_BIN" -u -m tools.custom_bev.audit_ego "$@" ;;
   audit-occ) shift; exec "$PYTHON_BIN" -u -m tools.custom_bev.audit_semantic "$@" ;;
   check|train|eval|predict) exec "$PYTHON_BIN" -u -m custom_bev.main "$@" ;;
   test) shift; exec "$PYTHON_BIN" -m pytest -q tests "$@" ;;
-  *) echo "Usage: bash run.sh {demo|family|sparse4d|export|prepare-occ|audit-occ|check|train|eval|predict|score|report|test|quantize|audit-layers|search-mixed|verify-release|package} [--help]" ;;
+  *) echo "Usage: bash run.sh {demo|family|sparse4d|export-ego|export|prepare-occ|compare-occ|audit-dense|audit-ego|audit-occ|check|train|eval|predict|score|report|test|quantize|audit-layers|search-mixed|verify-release|package} [--help]" ;;
 esac

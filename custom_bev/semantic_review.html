@@ -41,7 +41,7 @@ for(let i=0;i<nz;i++) z.add(new Option((d.bounds[2]+dz*i).toFixed(2)+' 到 '+(d.
 epoch.max=d.scores.length
 epoch.value=d.best
 el('intro').textContent=nf+' 帧验证 · 掩码 '+d.mask+' · 语义 mIoU 统计第 0 到 16 类，跳过并集为空的类别。第 17 类为空闲。'
-el('best').textContent='最佳 mIoU · 第 '+d.best+' 轮'
+el('best').textContent=d.selection+' · 第 '+d.best+' 轮'
 const buttons=d.names.map((s,i)=>{
  const b=document.createElement('button')
  b.innerHTML='<i style="background:rgb('+d.palette[i]+')"></i>'+i+' '+s+' <b></b>'

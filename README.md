@@ -1,6 +1,16 @@
 # CustomBEVDet
 
-用同步相机图像、相机标定和雷达坐标系下的 JSON 标注训练单帧 3D 检测模型。独立的 OCC 模型支持二值占用、三分类和 18 类语义占用。两个模型推理时都只需要图像和标定。
+**[Sparse4D 训练与导出](docs/sparse4d.md)**　支持 v1 R101 H1/H4、v2 R50 和 v3 R50。复用简化 BEV 数据与检测评分，v2、v3 输出跟踪 ID。运行 `bash run.sh sparse4d report` 生成逐帧对照。
+
+**[全量 mini 训练与逐帧对照](docs/mini_full.md)**　404 个连续关键帧，323 帧训练、81 帧验证。使用 `bash run.sh compare-occ` 重评单帧和多帧两种监督方式，生成中文离线对照报告。
+
+**[连续帧累积、运动目标补偿与地面补全](docs/dense_occ.md)**　使用 `configs/occ_ego_dense.py` 提高三分类和 18 类 OCC 训练标签密度。用 `bash run.sh audit-dense --data data/my_car_dense --index 2` 查看三分类补全来源和留出检查结果。
+
+**[自采 OCC 快速开始 · 方案 A](docs/ego.md)**　单帧三分类只需 `frames.json`、`calib.json`、`cameras/` 和 `lidar/`。在标定中给出 `lidar2ego`，相机、雷达、检测框和 OCC 网格统一到车体系，无需全局位姿。用 `bash run.sh audit-ego --data data/my_car` 检查地面裁剪。
+
+本项目用同步相机图像、标定和雷达坐标系下的 JSON 标注训练 BEV 检测与 OCC。原有单帧模型支持检测、二值、三分类和 18 类语义占用。
+
+**[六相机模型的训练、量化与 TensorRT 对齐](custom_bev/family/README.md)** 通过 `bash run.sh family list` 查看。已接入 BEVDet、BEVDet4D、FlashOCC M0 至 M3、Panoptic Tiny、联合检测和 OCC，以及多任务、长时序和三维体素配置。时序模型还需要相对位姿或连续帧的雷达到世界变换。
 
 | 任务 | 训练时需要的真值 | 输出与评估 |
 |---|---|---|
@@ -11,7 +21,7 @@
 | 三端验收 | 有标注时可同时评估任务精度 | 对比 PyTorch、ONNX Runtime 和 TensorRT C++ 的输入、原始输出与解码结果 |
 | [量化和敏感层分析](tools/custom_bev/quantization/README.md) | INT8 使用训练图片和标定校准，验证标签可选 | FP32、FP16、Entropy2、MinMax、ModelOpt 显式 Q/DQ，逐层扰动、任务精度和延迟 |
 
-[自采数据格式](#自采数据格式) · [增强与深度监督](#增强与深度监督) · [检测评估](#检测评估) · [三分类占用](#三分类占用) · [二值占用](#二值占用) · [可视化](#逐轮可视化) · [C++ 推理和精度对齐](tools/custom_bev/README.md)
+[自采数据格式](#自采数据格式) · [训练策略与断点恢复](#训练策略与断点恢复) · [增强与深度监督](#增强与深度监督) · [检测评估](#检测评估) · [三分类占用](#三分类占用) · [二值占用](#二值占用) · [可视化](#逐轮可视化) · [C++ 推理和精度对齐](tools/custom_bev/README.md)
 
 ## 快速开始
 
@@ -75,6 +85,15 @@ bash run.sh search-mixed --out build/quant_occ18 --study work_dirs/occ18 \
 
 结果见实验目录下的 `mixed_search/index.html`。已有结果请用 `--output` 指定新目录。可选 `--plan-only` 预览策略。详见[搜索流程、门限和交付物](tools/custom_bev/quantization/README.md#自动混合精度搜索)。
 
+### 最终候选的逐层复核
+
+```bash
+bash run.sh audit-layers --out build/quant_det --winner build/quant_det/mixed_search \
+  --study work_dirs/study --data data/mini_attr --frames 0
+```
+
+先核对选出的引擎和原始计时，再以原引擎重跑 GT 和输出对齐。在 `mixed_search/layer_audit/index.html` 区分原始输出、独立诊断图的中间特征以及开启观测前后的输出偏差。详见[最终候选复核说明](tools/custom_bev/quantization/layer_winner.md)。
+
 ### 模型发布验收
 
 `quantize` 和 `search-mixed` 负责验证与选型。交付前用 `verify-release` 对冻结的引擎重新跑 PTH、ONNX、TensorRT 和 GT。正式包要求独立 test、明确的任务精度下限、输出一致性、解码误差和延迟全部通过。打包会重新检查模型、数据、门限和实测结果的摘要。
@@ -85,6 +104,8 @@ bash run.sh verify-release --out build/quant_det/mixed_search \
   --study work_dirs/study --data data/mini_attr \
   --policy configs/release_det.example.json --output build/check_det --diagnostic
 ```
+
+在 `build/check_det/performance.md` 查看预处理、几何索引、传输、执行、后处理以及从读图到预测的 P50、P95、P99。逐帧样本保存在 `<精度>/<任务>/cpp/profile.csv`。
 
 正式验收使用包含独立 test 的数据，明确填写业务门限并去掉 `--diagnostic`。详见[从候选到发布](tools/custom_bev/quantization/README.md#从候选到发布)。
 
@@ -120,7 +141,7 @@ bash run.sh score --data data/my_car --range-mode grid \
 
 ### 计算方式
 
-[评估实现](custom_bev/detection_metrics.py) 直接调用 [nuScenes-devkit 的匹配和积分函数](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/eval/detection/algo.py)，以每帧雷达坐标代替全局坐标。预测按类别和置信度降序处理，只在同帧找最近的同类未匹配真值，XY 中心距离必须严格小于阈值。Z 参与范围筛选，中心距离只计算 XY。
+[评估实现](custom_bev/detection_metrics.py) 直接调用 [nuScenes-devkit 的匹配和积分函数](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/eval/detection/algo.py)，使用每帧的网格坐标（Ego 或雷达系）进行匹配。预测按类别和置信度降序处理，只在同帧找最近的同类未匹配真值，XY 中心距离必须严格小于阈值。Z 参与范围筛选，中心距离只计算 XY。
 
 | 指标 | 计算口径 |
 |---|---|
@@ -141,6 +162,8 @@ bash run.sh score --data data/my_car --range-mode grid \
 - **低分排查**。检测头默认分数阈值 0.1，NMS 后每帧最多 100 框。评估器接受每帧最多 500 框。可用 `eval --score-threshold 0` 重新解码，已被过滤的预测无法通过离线评分恢复。`metrics.json` 另保留旧的网格内同类中心距离 ≤ 2 米的精确率和召回率，方便诊断。
 
 ## 自采数据格式
+
+新采集的车体坐标系 OCC 数据请先看[最小四项目录与地面检查](docs/ego.md)。下文展示带检测框的格式，并保留旧数据的雷达系示例。路径由 JSON 指定，图片目录名可以是 `cameras` 或 `cams`。
 
 ### 文件结构
 
@@ -261,7 +284,52 @@ bash run.sh train --data data/my_car --resume work_dirs/my_car/latest.pth --work
 bash run.sh predict --data data/new_drive --checkpoint work_dirs/my_car/latest.pth --work-dir work_dirs/new_drive
 ```
 
-选用实际需要的命令。无验证集时跳过 `eval`。`best.pth` 按验证损失选取，`latest.pth` 还含优化器状态。推理与验证从权重中读取配置、相机名与类别顺序。不传 `--checkpoint` 默认读取所选工作目录的 `latest.pth`。推理输出 `predict_predictions.json` 保持与输入相同的雷达系、尺寸顺序和几何中心定义。每组实验用不同的 `--work-dir`，相同目录再次训练会更新其中的输出。
+选用实际需要的命令。无验证集时跳过 `eval`。`best.pth` 按任务指标选取，`latest.pth` 还含续训状态。推理与验证从权重中读取配置、相机名与类别顺序。不传 `--checkpoint` 默认读取所选工作目录的 `latest.pth`。推理输出 `predict_predictions.json` 保持与输入相同的雷达系、尺寸顺序和几何中心定义。每组实验用不同的 `--work-dir`，相同目录再次训练会更新其中的输出。
+
+## 训练策略与断点恢复
+
+新实验只要有验证集，每轮都计算验证损失和任务指标。`--record-val` 额外保存逐帧预测，供 `report` 回放。没有验证集时只保存 `latest.pth` 和训练历史，不能按验证指标选模。
+
+| 任务 | 默认 `best.pth` | 可选 `--best-metric` |
+|---|---|---|
+| 检测 | mAP 最高 | `mAP`、`NDS`、`NDS_custom`、`loss` |
+| 二值 OCC | 占用 IoU 最高 | `occupied_iou`、`loss` |
+| 三分类 OCC | 三类 mIoU 最高 | `miou`、`obstacle_iou`、`occupied_iou`、`loss` |
+| 18 类语义 OCC | 排除空闲的语义 mIoU 最高 | `miou`、`occupied_iou`、`loss` |
+
+`--best-metric auto` 使用表中默认值。分数相同取较晚轮次。另存 `best_loss.pth` 和每个可计算指标的最佳权重，如 `best_map.pth`、`best_nds_custom.pth` 或 `best_miou.pth`。在 `selection.json` 查看轮次、分数和权重路径。指定 `NDS` 时若标注不支持该指标，训练报错并提示检查 GT。缺少属性的自采数据可选 `NDS_custom`。
+
+### 先检查小样本，再跑正式训练
+
+```bash
+# 固定最前面的 3 个训练样本，关闭图像增强、GridMask 和 BEV 增强
+bash run.sh train --data data/mini_attr --work-dir work_dirs/check_3/det \
+  --overfit-frames 3 --epochs 20 --batch-size 1 --workers 0 --record-val
+
+# CUDA 上用梯度累积和混合精度。总计划 12 轮，在第 4 轮末暂停
+bash run.sh train --data data/mini_attr --work-dir work_dirs/experiment/det \
+  --epochs 12 --stop-after 4 --batch-size 1 --accum-steps 4 --amp \
+  --lr 0.0002 --lr-schedule cosine --warmup-steps 8 --min-lr-ratio 0.01 \
+  --best-metric mAP --tensorboard --record-val
+bash run.sh train --resume work_dirs/experiment/det/latest.pth
+
+# 使用相同策略训练语义 OCC，要求已有 prepare-occ 标签
+bash run.sh train --task occ --occ-mode semantic --data data/mini_occ18 \
+  --work-dir work_dirs/experiment/occ --epochs 12 --batch-size 1 --accum-steps 4 \
+  --lr-schedule cosine --warmup-steps 8 --amp --tensorboard --record-val
+bash run.sh report --root work_dirs/experiment --data data/mini_occ18 --occ-only
+```
+
+- 小样本模式在每轮更新后重新推理这几个训练样本，`history.json` 的 `overfit` 记录训练子集指标。另看 `train.loss` 是否下降。验证集保持原样，选模只读 `val.loss` 和 `metrics`。即使训练子集表现很好，仍要在独立场景评价泛化。
+- 默认固定学习率、无预热、每批更新一次、FP32。预热和余弦调度按实际优化器更新计步。累积窗口按真实样本数加权，末尾不足一个窗口也会更新。AMP 先取消梯度缩放再裁剪，溢出时跳过更新并记录次数。累积不会合并各微批次的 BatchNorm 统计。
+- 续训使用 `latest.pth`，恢复优化器、更新步数、AMP 缩放器及 Python、NumPy、PyTorch 和 CUDA 随机状态。恢复点位于轮次边界。固定学习率可扩展总轮数，余弦计划必须保留原来的总轮数。若中途暂停，用 `--stop-after` 指定停止轮次。设备、库版本或非确定性 CUDA 算子仍可能带来数值差异。
+- 续训会校验任务、相机与类别顺序、增强、批大小、worker 数、种子及数据文件摘要。移动原数据后可指定新的 `--data`。请保留同目录的各项最佳权重和 `epochs/`，单独复制最新权重无法恢复早期最佳参数或逐帧快照。旧实验继续按最低损失选模，缺少随机状态或数据摘要时会警告。
+- 可选的 `--tensorboard` 依赖训练环境中的 TensorBoard。查看 `train`、`val`、`metrics`、`optimization` 和小样本模式的 `overfit` 曲线。在原有 vad 环境可运行下列命令。
+
+```bash
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
+  ~/anaconda3/envs/vad/bin/tensorboard --logdir work_dirs/experiment
+```
 
 ## 增强与深度监督
 
@@ -320,14 +388,14 @@ bash run.sh train --data data/mini --no-augment --depth-weight 0 --work-dir work
 
 ### 复现增强对照
 
-使用下文导出的 `data/mini_sweeps`，在新目录分别运行。只有当前帧点云时换成自采目录即可。为匹配旧实验的随机数序列，先训练 4 轮再恢复至累计 12 轮。使用相同的类别、点云、标签策略、深度损失、输入分辨率、种子和验证阈值，按最低验证主任务损失挑选权重。
+使用下文导出的 `data/mini_sweeps`，在新目录分别运行。只有当前帧点云时换成自采目录即可。以下沿用旧实验的两段训练和损失选模方式。新版会恢复随机状态，结果可能与旧实验不同。使用相同的类别、点云、标签策略、深度损失、输入分辨率、种子和验证阈值，按最低验证主任务损失挑选权重。
 
 ```bash
 run_aug_trial() {
     local task="$1" profile="$2" dir="work_dirs/aug_trials/$1-$2"
     local opts=(--task "$task" --data data/mini_sweeps --work-dir "$dir")
     bash run.sh check "${opts[@]}" --training-preview --index 1 --aug-profile "$profile" || return 1
-    bash run.sh train "${opts[@]}" --aug-profile "$profile" --seed 42 --record-val --epochs 4 || return 1
+    bash run.sh train "${opts[@]}" --aug-profile "$profile" --seed 42 --record-val --best-metric loss --epochs 4 || return 1
     bash run.sh train "${opts[@]}" --resume "$dir/latest.pth" --seed 42 --record-val --epochs 12 || return 1
     bash run.sh eval "${opts[@]}" --checkpoint "$dir/best.pth"
 }
@@ -385,7 +453,7 @@ bash run.sh train --task occ --occ-mode three --data data/my_car --lidar-dim 4 \
   --sensor-height 1.8 --ground-tolerance 0.18 --occ-sweeps 0 --record-val --work-dir work_dirs/my_car/occ
 ```
 
-`--record-val` 需要非空验证集。验证损失最低的权重存为 `best.pth`，记录逐轮指标时另存验证 mIoU 最高的 `best_miou.pth`。续训用 `latest.pth`。打开 `work_dirs/occ3/index.html` 切换验证帧、轮次和高度。投影图优先显示障碍物，绿色是地面，橙色是障碍物，灰蓝色是空闲。指标按三维体素计算。
+`--record-val` 需要非空验证集。三分类默认将最高验证 mIoU 的权重保存为 `best.pth` 和 `best_miou.pth`，同时保留 `best_loss.pth`。续训用 `latest.pth`。打开 `work_dirs/occ3/index.html` 切换验证帧、轮次和高度。投影图优先显示障碍物，绿色是地面，橙色是障碍物，灰蓝色是空闲。指标按三维体素计算。
 
 ### 给自采点云生成标签
 
@@ -530,8 +598,8 @@ out=work_dirs/aug_depth
 bash run.sh check --training-preview --data "$data" --index 1 --work-dir "$out/preview"
 bash run.sh check --task occ --training-preview --data "$data" --no-augment --occ-sweeps 0 --index 1 --work-dir "$out/single"
 bash run.sh check --task occ --training-preview --data "$data" --no-augment --index 1 --work-dir "$out/coverage"
-bash run.sh train --data "$data" --task det --epochs 12 --record-val --work-dir "$out/det"
-bash run.sh train --data "$data" --task occ --epochs 12 --record-val --work-dir "$out/occ"
+bash run.sh train --data "$data" --task det --epochs 12 --record-val --best-metric loss --work-dir "$out/det"
+bash run.sh train --data "$data" --task occ --epochs 12 --record-val --best-metric loss --work-dir "$out/occ"
 bash run.sh eval --data "$data" --task det --work-dir "$out/det" --checkpoint "$out/det/best.pth"
 bash run.sh eval --data "$data" --task occ --work-dir "$out/occ" --checkpoint "$out/occ/best.pth"
 bash run.sh report --data "$data" --root "$out"

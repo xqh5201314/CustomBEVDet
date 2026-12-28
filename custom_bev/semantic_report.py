@@ -10,6 +10,7 @@ import numpy as np
 
 from .geometry import read_json, write_json
 from .occ_metrics import confusion, occ_summary
+from .strategy import selection_label
 from .taxonomy import PALETTE, SEMANTIC_CLASSES, UNKNOWN, label_path
 
 LABELS = (
@@ -146,6 +147,7 @@ def semantic_report(args, settings, rows, best, font_setup):
         shape=target.shape,
         bounds=cfg['pc_range'],
         best=chosen['epoch'],
+        selection=selection_label(rows),
         mask=cfg['occ_mask'],
         scores=metrics,
         volume=base64.b64encode(zlib.compress(archive, 4)).decode('ascii'),

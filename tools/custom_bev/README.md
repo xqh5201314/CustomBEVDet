@@ -33,7 +33,7 @@ TASK=det WEIGHTS=latest.pth STUDY=/path/to/study DATA=/path/to/data \
 TASK=det DATA=/path/to/images_and_calib OUT=build/my_det SPLIT=all \
   WEIGHTS=latest.pth STUDY=/path/to/study LABELS=0 bash tools/custom_bev/run.sh verify
 
-# 三分类 OCC，训练时使用 --record-val
+# 三分类 OCC，选用按验证 mIoU 保存的权重
 TASK=occ STUDY=work_dirs/occ3 WEIGHTS=best_miou.pth DATA=data/mini_sweeps \
   OUT=build/occ3 bash tools/custom_bev/run.sh all
 cat build/occ3/alignment.json
@@ -55,6 +55,14 @@ TASK=det DATA=/path/to/images_and_calib OUT=build/my_det SPLIT=all \
 ```
 
 `TASK` 可取 `both`、`det`、`occ`。验证时 `LABELS=1` 需要相应的真值。OCC 的 `.bin` 每点默认 5 个 float32，自采 4 列点云可设 `LIDAR_DIM=4`。新权重、分辨率、类别顺序、体素配置、插件、GPU 或运行库变化时应重新执行 `all`。
+
+## 选模和验证
+
+新训练默认按验证集的检测 mAP、二值占用 IoU 或分类 OCC mIoU 生成 `best.pth`。使用 `WEIGHTS=best_loss.pth` 可单独验证最低验证损失的模型。新版导出的 `model.json` 含 `selection`，实际导出轮次见 `epoch`。旧权重缺少 `selection` 仍可使用。
+
+混合精度搜索的最终候选可以[按引擎摘要复核逐层误差](quantization/layer_winner.md)。使用 [verify-release](quantization/README.md#从候选到发布) 验收同一个引擎，`performance.md` 会报告每帧从读图到生成预测的耗时分布。以上操作使用本仓库的 C++ 参考实现。
+
+OCC 的 `alignment.json` 在 `voxel_mismatches` 中保留按帧和 ZYX 顺序遇到的前 16 个分歧位置，记录时间戳、体素坐标、GT 和三端分类。GT 为 255 表示未观测，无标签时为 null。分类模型记录第一、第二名的类别与分差，二值模型记录占用概率与阈值的距离。FP32 验收仍检查整个网格，未观测位置的差异也会触发失败。
 
 ## 部署包与数据
 

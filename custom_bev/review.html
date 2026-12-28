@@ -159,7 +159,7 @@
       el('occ').setAttribute('aria-pressed',String(!!mode))
       el('det').setAttribute('aria-pressed',String(!mode))
       el('epoch').textContent='第 '+(e+1)+' / '+list.length+' 轮'
-      el('best').textContent=(mode&&three?'验证 mIoU 最高':'验证损失最低')+' · 第 '+data.best[mode]+' 轮'
+      el('best').textContent=data.selection[mode]+' · 第 '+data.best[mode]+' 轮'
       el('best').setAttribute('aria-pressed',String(e+1===data.best[mode]))
       const n=f.det[Math.min(e,f.det.length-1)]
       const pair=f.occ[Math.min(e,f.occ.length-1)]

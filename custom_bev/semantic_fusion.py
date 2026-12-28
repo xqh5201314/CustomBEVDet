@@ -71,6 +71,24 @@ def _moving_class(category):
     return 0 if category == 'animal' else None
 
 
+def box_geometry(obj):
+    instance = obj.get('track_id')
+    if 'box2lidar' in obj:
+        pose = rigid_matrix(obj['box2lidar'], 'box2lidar')
+        size = np.asarray(obj['size'], dtype=np.float64)
+    else:
+        box = read_box(obj)
+        if not np.isfinite(box[6]):
+            raise ValueError(f'Missing yaw for track {instance}')
+        c, s = np.cos(box[6]), np.sin(box[6])
+        pose = np.eye(4)
+        pose[:2, :2] = [[c, -s], [s, c]]
+        pose[:3, 3], size = box[:3], box[3:6]
+    if size.shape != (3,) or not np.all(np.isfinite(size) & (size > 0)):
+        raise ValueError(f'Invalid LWH of track {instance}')
+    return pose, size
+
+
 def tracks(root, frame):
     """Full SE(3) box poses when available, upright LWH/yaw as a fallback."""
     path = frame.get('occ_boxes') or frame.get('anns')
@@ -82,19 +100,7 @@ def tracks(root, frame):
             continue
         if instance in result:
             raise ValueError(f'Duplicate track_id {instance}')
-        if 'box2lidar' in obj:
-            pose = rigid_matrix(obj['box2lidar'], 'box2lidar')
-            size = np.asarray(obj['size'], dtype=np.float64)
-        else:
-            box = read_box(obj)
-            if not np.isfinite(box[6]):
-                raise ValueError(f'Missing yaw for track {instance}')
-            c, s = np.cos(box[6]), np.sin(box[6])
-            pose = np.eye(4)
-            pose[:2, :2] = [[c, -s], [s, c]]
-            pose[:3, 3], size = box[:3], box[3:6]
-        if size.shape != (3,) or not np.all(np.isfinite(size) & (size > 0)):
-            raise ValueError(f'Invalid LWH of track {instance}')
+        pose, size = box_geometry(obj)
         result[instance] = (pose, size, label)
     return result
 
@@ -143,7 +149,7 @@ def accumulate(root, frame, history, dim):
         discarded_dynamic_points=0,
         aligned_instances=0,
     )
-    if history:
+    if any('sweep2lidar' not in scan for scan in history):
         world2ref = np.linalg.inv(rigid_matrix(frame['lidar2world'], 'lidar2world'))
     for source in history:
         if _key(source)[:2] != _key(frame)[:2] or _key(source)[2] >= _key(frame)[2]:
@@ -153,7 +159,8 @@ def accumulate(root, frame, history, dim):
         group = assign_instances(points, sem, boxes)
         # 'others' may include small moving objects with no reliably tracked ID.
         static = (group == 0) & (sem != 0)
-        pose = world2ref @ rigid_matrix(source['lidar2world'], 'lidar2world')
+        pose = (rigid_matrix(source['sweep2lidar'], 'sweep2lidar') if 'sweep2lidar' in source
+                else world2ref @ rigid_matrix(source['lidar2world'], 'lidar2world'))
         moved = points[static] @ pose[:3, :3].T + pose[:3, 3]
         chunks.append((moved, sem[static], np.broadcast_to(pose[:3, 3], moved.shape), group[static]))
         stats['static_points'] += len(moved)

@@ -1,4 +1,4 @@
-"""LiDAR-grid ray traversal and visibility, with labels in Z,Y,X array order."""
+"""Voxel-grid ray traversal and visibility, with labels in Z,Y,X array order."""
 
 import numpy as np
 from numba import njit
@@ -72,10 +72,10 @@ def add_returns(grid, points, labels, lower, step):
     return cells[chosen]
 
 
-def current_grid(points, labels, shape, lower, step):
+def current_grid(points, labels, shape, lower, step, origin=(0., 0., 0.)):
     grid = np.full(shape, UNKNOWN, np.uint8)
     add_returns(grid, points, labels, lower, step)
-    traverse(grid, -lower / step, (points[labels < FREE] - lower) / step, True)
+    traverse(grid, (np.asarray(origin) - lower) / step, (points[labels < FREE] - lower) / step, True)
     return grid
 
 

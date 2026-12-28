@@ -86,14 +86,21 @@ inline int occChannels(const Node& meta) {
     return 3;
 }
 
-inline void savePredictions(const Outputs& out, const Node& meta, const fs::path& dir) {
+struct Predictions {
+    vector<Box> boxes;
+    vector<uint8_t> labels;
+};
+
+inline Predictions postprocess(const Outputs& out, const Node& meta) {
+    Predictions predictions;
     if (meta["task"].as<string>() == "occ") {
         const auto& prob = out.at("probability");
         const auto dims = meta["dims"].as<vector<int>>();
         const size_t cells = size_t(dims.at(0))*dims.at(1)*dims.at(2);
         const int channels = occChannels(meta);
         require(prob.size()==cells*channels, "Wrong occupancy volume");
-        vector<uint8_t> labels(cells);
+        auto& labels = predictions.labels;
+        labels.resize(cells);
         for (float p : prob) require(p>=0 && p<=1, "Expected an occupancy probability");
         if (channels==1) {
             const float threshold = meta["threshold"].as<float>();
@@ -108,15 +115,24 @@ inline void savePredictions(const Outputs& out, const Node& meta, const fs::path
                 require(std::abs(sum-1.f)<1.e-4f, "Invalid categorical probabilities");
             }
         }
-        dump(dir/"occupied.u8",labels);
-        dump(dir/"probability.f32",prob);
+    } else {
+        predictions.boxes = decode(out,meta);
+    }
+    return predictions;
+}
+
+inline void savePredictions(const Outputs& out, const Node& meta, const fs::path& dir,
+                            const Predictions& predictions) {
+    if (meta["task"].as<string>() == "occ") {
+        dump(dir/"occupied.u8",predictions.labels);
+        dump(dir/"probability.f32",out.at("probability"));
         return;
     }
     const bool yaw = meta["supervised"]["yaw"].as<bool>();
     const bool velocity = meta["supervised"]["velocity"].as<bool>();
     auto f = openOutput(dir/"boxes.csv");
     f << "label,score,x,y,z,length,width,height,yaw,vx,vy\n" << std::setprecision(9);
-    for (const Box& b : decode(out,meta)) {
+    for (const Box& b : predictions.boxes) {
         f << b.label << ',' << b.score << ',' << b.x << ',' << b.y << ',' << b.z << ','
           << b.length << ',' << b.width << ',' << b.height << ',';
         if (yaw) f << b.yaw;
@@ -127,5 +143,9 @@ inline void savePredictions(const Outputs& out, const Node& meta, const fs::path
         f << '\n';
     }
     f.close();
+}
+
+inline void savePredictions(const Outputs& out, const Node& meta, const fs::path& dir) {
+    savePredictions(out,meta,dir,postprocess(out,meta));
 }
 } // namespace custom_bev

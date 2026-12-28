@@ -7,7 +7,8 @@ import shutil
 from types import SimpleNamespace
 
 from .cli import ORT, TOOLS, VAD, engine_files, onnx_dir, run, verification_args, verify_files
-from .common import MODES, digest, load, save, stats
+from .common import MODES, digest, load, save
+from .frame_perf import measure, write_report
 from .evidence import bind_score, source_inputs
 from .package import package
 from .release_policy import check_release, validate_policy
@@ -56,7 +57,7 @@ def replay(a, cfg):
     frames = load(a.data / 'frames.json')
     if not any(f.get('split') == a.split for f in frames):
         raise ValueError('No labeled ' + a.split + ' split. Use --diagnostic for val only.')
-    evaluation = verification_args(a)
+    evaluation = dict(verification_args(a), profile='file_to_prediction_v1')
     sources = source_inputs(a, cfg, evaluation)
     evaluation['scenes'] = sources['scenes']
     save(root / 'evaluation.json', evaluation)
@@ -85,7 +86,7 @@ def replay(a, cfg):
         a.data,
         a.split,
         model / 'cpp',
-        '--bench',
+        '--profile',
         a.warmup,
         a.repeats,
     )
@@ -126,12 +127,12 @@ def replay(a, cfg):
         onnx=manifest['onnx'],
         engine_bytes=(model / 'model.engine').stat().st_size,
     )
-    times = [float(x) for x in (model / 'cpp/timing_ms.txt').read_text().split()]
-    mem = int((model / 'cpp/device_delta_bytes.txt').read_text())
-    latency = dict(stats(times), times_ms=times, device_delta_mib=mem / 2**20)
+    latency = measure(model / 'cpp', score['timestamps'], a.repeats)
     performance = {'pth': {'device': torch.cuda.get_device_name(0)}, mode: latency}
     release = score['release'] = check_release(score, meta, evaluation, limits, latency)
     bind_score(root, mode, score, cfg, evaluation, limits, sources, performance)
+    write_report(root, mode, latency, evaluation, performance['pth']['device'],
+                 score['evidence']['engine_sha256'])
     save(model / 'alignment.json', score)
     save(
         root / 'comparison.json',
@@ -147,6 +148,7 @@ def replay(a, cfg):
     )
     save(root / 'status.json', dict(release, alignment=score['status']))
     print('alignment', score['status'], 'release', release['status'], 'P95 ms', latency['p95_ms'])
+    print('File to prediction (ms)', latency['profile']['summary']['stages']['e2e_ms'])
     for reason in score['errors'] + release['errors']:
         print('-', reason)
     if score['status'] != 'passed' or (not a.diagnostic and release['status'] != 'passed'):

@@ -1,4 +1,4 @@
-"""Create a portable subset. Only this module reads the nuScenes tables."""
+"""Create a portable subset. Use the nuScenes tables only during offline conversion."""
 import argparse
 import shutil
 from collections import Counter
@@ -124,6 +124,12 @@ def convert_frame(nusc, sample, out, split, scene, sweeps=0, scan=None):
         shutil.copyfile(Path(nusc.dataroot) / data['filename'], out / dest)
     write_json(out / frame['calib'], calibration)
 
+    objects = sample_boxes(nusc, sample, world_to_lidar)
+    write_json(out / frame['anns'], objects)
+    return frame, len(objects)
+
+
+def sample_boxes(nusc, sample, world_to_lidar, with_tracks=False):
     objects = []
     for token in sample['anns']:
         ann = nusc.get('sample_annotation', token)
@@ -146,8 +152,10 @@ def convert_frame(nusc, sample, out, split, scene, sweeps=0, scan=None):
                             yaw=float(np.arctan2(heading[1], heading[0])),
                             attribute_name=nusc.get('attribute', attrs[0])['name'] if attrs else None,
                             velocity=vxy))
-    write_json(out / frame['anns'], objects)
-    return frame, len(objects)
+        if with_tracks:
+            # Stable within this export, without leaking table references.
+            objects[-1]['track_id'] = nusc.getind('instance', ann['instance_token'])
+    return objects
 
 
 def main():

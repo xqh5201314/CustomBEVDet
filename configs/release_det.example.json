@@ -8,6 +8,8 @@
   "min_agreement": 0.9,
   "min_frames": 100,
   "min_scenes": 5,
+  "max_e2e_p95_ms": 150,
+  "max_e2e_p99_ms": 200,
   "max_p95_ms": 25,
   "max_decoded": {
     "score": 0.1,

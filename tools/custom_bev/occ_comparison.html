@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ego OCC · 训练对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#132c40;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1200px;margin:auto;padding:32px 20px}header,.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+h1{font-size:30px;letter-spacing:-.5px;margin:3px 0}small{font-size:12px;color:#00776c;letter-spacing:1px;font-weight:700}
+h2{font-size:18px;margin:0}p{color:#4b6578;font-size:14px;margin:6px 0}section{background:white;border:1px solid #e1e7ed;border-radius:14px;padding:20px 24px;margin:18px 0}
+table{border-collapse:collapse;width:100%;white-space:nowrap;margin:15px 0;font-variant-numeric:tabular-nums}th,td{padding:9px 13px;text-align:right;border-bottom:1px solid #e6ecf1}
+th{font-size:13px;color:#526b7e;background:#f4f7fa}td:first-child,th:first-child{text-align:left}tr:nth-child(2) td{background:#ecf9f5;color:#006557;font-weight:600}
+select,button{padding:8px 12px;border:1px solid #c4d2df;border-radius:7px;background:white;color:#17354d;cursor:pointer;font:inherit}
+input{accent-color:#008475;min-width:90px;flex:1}button:disabled{opacity:.4}
+#views{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:15px 0}
+figure{margin:0}figcaption{font-size:14px;font-weight:600;margin-bottom:7px}img{display:block;width:100%;border-radius:8px}figure img{image-rendering:pixelated;aspect-ratio:1}
+#keys{display:flex;gap:16px;align-items:center;flex-wrap:wrap;color:#526b7e;font-size:13px}b{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+#stamp{font-variant-numeric:tabular-nums}#delta{font-weight:600;color:#006557}
+@media(max-width:720px){main{padding:16px 10px}section{padding:14px}#views{grid-template-columns:1fr}h1{font-size:23px}}
+</style>
+<main>
+<header><div><small>OCC &nbsp; / &nbsp; EGO</small><h1>单帧与多帧监督对照</h1><p id="description"></p></div>
+<label>验证标签　<select id="reference"><option value="geometry">单帧几何</option></select></label></header>
+<section>
+<div class="row"><h2>同一验证集重评</h2><select id="scene" aria-label="评分场景"><option value="">全部场景</option></select></div>
+<div style="overflow:auto"><table><thead><tr><th>训练方式</th><th>训练帧</th><th>选中轮次</th><th>空闲 IoU</th><th>地面 IoU</th><th>障碍物 IoU</th><th>不含空闲</th><th>mIoU</th></tr></thead><tbody id="scores"></tbody></table></div>
+<p id="delta"></p><p id="explain"></p><p>按单帧几何 mIoU 选择各组权重。先汇总可观测体素的混淆矩阵，再计算 IoU。历史模型仅供参考，训练样本量与训练设置均有变化。</p>
+</section>
+<section>
+<h2>不同距离的障碍物 IoU</h2><p>按体素中心到车体原点的水平距离分组，统计全部验证场景。</p>
+<div style="overflow:auto"><table><thead><tr><th>训练方式</th><th>0–10 m</th><th>10–20 m</th><th>20–40 m</th><th>≥ 40 m</th></tr></thead><tbody id="bands"></tbody></table></div>
+</section>
+<section>
+<div class="row"><h2>逐帧看预测</h2><select id="pair" aria-label="模型组"><option value="">全量模型</option></select></div>
+<p id="stamp"></p>
+<div id="views">
+<figure><figcaption>验证标签</figcaption><img alt="验证标签"></figure>
+<figure><figcaption>单帧监督</figcaption><img alt="单帧监督模型预测"></figure>
+<figure><figcaption>多帧监督</figcaption><img alt="多帧监督模型预测"></figure>
+</div>
+<div class="row"><button id="prev">上一帧</button><input id="frame" type="range" value="0" min="0" aria-label="帧序号"><button id="next">下一帧</button></div>
+<div class="row" style="margin-top:13px"><div id="keys"><span><b style="background:#0c1625"></b>未知</span><span><b style="background:#40536b"></b>空闲</span><span><b style="background:#3fd394"></b>地面</span><span><b style="background:#ff9437"></b>障碍物</span></div><p>上方为车头，左侧为车左</p></div>
+<p>预测只显示验证标签覆盖的体素。沿高度投影时优先显示障碍物，其次地面、空闲。表格按三维体素评分。</p>
+</section>
+<img id="curve" alt="全量训练的验证曲线">
+<p>曲线始终显示全部验证场景的单帧几何指标，采用相同的训练轮次和学习率计划。两组推理均只输入当前图像与标定。</p>
+</main>
+<script>
+const data=__OCC_DATA__, el=id=>document.getElementById(id)
+const runs=data.runs, scenes=[...new Set(data.frames.map(f=>f.scene))], percent=x=>x==null?'—':(100*x).toFixed(2)+'%'
+const labels={single:'全量 · 单帧',dense:'全量 · 多帧',old_single:'历史 · 单帧',old_dense:'历史 · 多帧'}
+const keys=['free_iou','ground_iou','obstacle_iou','miou_without_free','miou']
+el('description').textContent=data.frames.length+' 个验证帧　/　'+scenes.length+' 个场景　/　'+runs.single.history.length+' 轮全量训练'
+el('curve').src='data:image/png;base64,'+data.curve
+if(data.views.lidarseg)el('reference').add(new Option('lidarseg 回波','lidarseg'))
+if(runs.old_dense)el('pair').add(new Option('历史模型','old_'))
+scenes.forEach(s=>el('scene').add(new Option(s,s)))
+let indices=[]
+function update(){
+ const kind=el('reference').value, scene=el('scene').value, numbers={}
+ el('scores').replaceChildren()
+ el('bands').replaceChildren()
+ Object.entries(runs).forEach(([id,run])=>{
+   const m=scene?run.scores[kind].scenes[scene]:run.scores[kind].total
+   numbers[id]=m
+   const r=el('bands').insertRow()
+   r.insertCell().textContent=labels[id]
+   Object.values(run.scores[kind].distance_m).forEach(x=>r.insertCell().textContent=percent(x.obstacle_iou))
+   const tr=el('scores').insertRow()
+   ;[labels[id],run.train_frames,run.epoch,...keys.map(k=>percent(m[k]))].forEach(x=>tr.insertCell().textContent=x)
+ })
+ const diff=k=>{const d=(numbers.dense[k]-numbers.single[k])*100;return (d>0?'+':'')+d.toFixed(2)}
+ el('delta').textContent='全量多帧相对全量单帧　mIoU '+diff('miou')+' 个百分点　·　障碍物 IoU '+diff('obstacle_iou')+' 个百分点'
+ el('explain').textContent=kind==='geometry'?'用当前帧雷达拟合地面，其他有效回波视作障碍物。':'按逐点语义将路面、其他平面和人行道映射为地面，其余有效回波归为障碍物，忽略噪声和自车。空闲仍由当前帧射线估计。'
+ show()
+}
+function selectScene(){
+ indices=data.frames.map((f,i)=>[f,i]).filter(([f])=>!el('scene').value||el('scene').value===f.scene).map(([f,i])=>i)
+ el('frame').max=indices.length-1
+ el('frame').value=0
+ update()
+}
+function show(){
+ const n=+el('frame').value,i=indices[n],f=data.frames[i],kind=el('reference').value,base=kind+'/'+el('pair').value
+ el('prev').disabled=n===0
+ el('next').disabled=n===indices.length-1
+ el('stamp').textContent=f.scene+'　·　'+f.timestamp+' μs　·　'+(n+1)+' / '+indices.length
+ document.querySelectorAll('figure img').forEach((img,j)=>img.src='data:image/png;base64,'+data.views[[kind,base+'single',base+'dense'][j]][i])
+}
+el('prev').onclick=()=>{el('frame').stepDown();show()}
+el('next').onclick=()=>{el('frame').stepUp();show()}
+el('frame').oninput=show
+el('scene').onchange=selectScene
+el('reference').onchange=update
+el('pair').onchange=show
+selectScene()
+</script>
+</html>

@@ -13,22 +13,23 @@ table :first-child{text-align:left}td:first-child{font-weight:600}tr:hover{backg
 .passed{color:#00756c}.review{color:#975404}.failed{color:#be262a;background:#fff0f1}
 .controls{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}select,input{padding:8px 10px;border-radius:6px;background:#fff;border:1px solid #b0c3cd;color:inherit;font:inherit}
 .scroll{overflow:auto;max-height:65vh}summary{cursor:pointer}
-small{color:#58707d}#status{font-size:16px;margin-left:16px}#count{align-self:center}
+small{color:#58707d}#winner{overflow-wrap:anywhere;border-left:4px solid #006a73}#winner code{font-size:13px}#status{font-size:16px;margin-left:16px}#count{align-self:center}
 </style>
 <main>
 <h1><span id="title"></span><span id="status"></span></h1>
 <p id="meta"></p>
-<section><h2>发布模型与验证集标注</h2><p id="description"></p>
+<section id="winner" hidden></section>
+<section><h2>原始模型与标注</h2><p id="description"></p>
 <div class="scroll" id="production"></div>
-<p>Δ 为当前模型减去 PyTorch 的原始指标差值。输出最大绝对误差基于全部验证帧。诊断偏移为抽样帧发布与诊断输出的最大相对 L2，偏移大时请以发布模型实测结果为准。</p>
+<p>Δ 为当前模型减去 PyTorch 的原始指标差值。输出最大绝对误差基于所选数据集的全部帧。诊断偏移为抽样帧发布与诊断输出的最大相对 L2，偏移大时请以未加观测点的模型实测结果为准。</p>
 <details><summary>实际卷积权重类型与检查阈值</summary>
 <div id="engines" class="scroll"></div><p id="limits"></p></details>
 </section>
 <section><h2>逐层误差定位</h2>
 <p id="scope"></p>
-<p>中间层用同帧左侧模型的特征作为参照。卷积按折叠后的 Conv + BN 对齐。诊断引擎增加了输出，会影响融合与精度选择。请同时查看“发布与诊断输出”，确认诊断偏差。</p>
+<p>每组对比都以同帧左侧模型为参照。卷积按折叠后的 Conv + BN 对齐。诊断引擎增加了输出，会影响融合与精度选择。请同时查看“发布与诊断输出”，确认诊断偏差。</p>
 <div class="controls">
-<select id="kind" aria-label="对比类型"><option value="layer">共有特征</option><option value="endpoint">发布与诊断输出</option><option value="rounding">Q/DQ 激活舍入</option></select>
+<select id="kind" aria-label="对比类型"><option value="layer">诊断图共有特征</option><option value="release">原始模型输出</option><option value="endpoint">发布与诊断输出</option><option value="rounding">Q/DQ 激活舍入</option></select>
 <select id="pair" aria-label="对比路径"></select>
 <input id="search" placeholder="搜索层名、算子、张量 ID" aria-label="搜索层">
 <select id="sort" aria-label="排序"><option value="relative_l2">相对 L2 从高到低</option><option value="order">按前向顺序</option><option value="max_abs">最大绝对误差</option><option value="cosine">余弦从低到高</option><option value="mae">平均绝对误差</option></select>
@@ -66,6 +67,22 @@ $('title').textContent=(occ?'OCC 占用预测':'BEV 目标检测')+' · 模型�
 $('status').textContent=state[d.status];$('status').className=d.status;
 $('meta').textContent=d.config.weights+'  /  epoch '+d.epoch+'  /  '+d.split+' 集 '+d.frames+' 帧  /  逐层 '+d.layer_frames.length+' 帧';
 $('description').textContent=occ?'一致率按 '+d.observed+' 个有效体素计算，忽略未标注区域。掩码为 '+(d.mask||'有效标签')+'。':'一致率为与 PyTorch 结果的同类框匹配 F1，中心点平面距离小于 0.5 m。mAP 和 NDS 根据标注计算。';
+if(d.winner){
+ const w=d.winner,e=d.engines[w.mode],box=$('winner');
+ box.hidden=false;
+ add(box,'h2','混合精度候选 '+w.id+' · 逐层复核');
+ add(box,'p','原引擎可直接核对输入、输出、解码结果及检查器记录。中间特征来自单独构建的诊断图。此报告仅用于精度诊断，正式发布还需独立验收。');
+ const sha=add(box,'p','候选引擎 SHA-256  ');
+ add(sha,'code',w.engine_sha256);
+ add(box,'p','策略新增 FP16 回退 '+w.policy.fallback.length+' 层。诊断图中有 '+e.changed_weights.length+' 个卷积的权重类型不同或无法对应。');
+ const details=add(box,'details','');
+ add(details,'summary','查看候选策略与诊断引擎');
+ add(details,'p','回退层名  '+(w.policy.fallback.join('、')||'无'));
+ add(details,'p','权重类型变化或缺少映射  '+(e.changed_weights.join('、')||'无'));
+ add(details,'p','策略 SHA-256  '+w.policy_sha256);
+ add(details,'p','诊断引擎 SHA-256  '+e.diagnostic_sha256);
+ if(w.search_evidence==='legacy')add(box,'p','旧版搜索未记录历史输入文件的完整摘要。本次已重新读取数据、记录摘要并重新推理。').className='review';
+}
 const metrics=(occ?['miou','occupied_iou']:['mAP','NDS','NDS_custom']).filter(m=>d.production.some(r=>r[m]!=null));
 table('production',['模型',...metrics,...metrics.map(m=>'Δ '+m),'一致率','输出最大绝对误差','诊断偏移','状态'],d.production.map(r=>[r.model,...metrics.map(m=>pct(r[m])),...metrics.map(m=>num(r['delta_'+m])),pct(r.agreement),num(r.max_abs),num(r.diagnostic_rel_l2),r.status]));
 const counts=w=>Object.entries(w).map(([k,v])=>k+' × '+v).join(' · ');
@@ -76,7 +93,8 @@ function refresh(){
  const values=[...new Set(d.layers.filter(r=>r.kind===$('kind').value).map(r=>r.pair))];
  $('pair').textContent='';
  for(let k of values)add($('pair'),'option',k);
- if(values.includes('pth vs int8_qdq'))$('pair').value='pth vs int8_qdq';
+ const preferred=d.winner?({endpoint:d.winner.mode+' release vs diagnostic',release:'fp32 vs '+d.winner.mode,layer:'pth vs '+d.winner.mode})[$('kind').value]:'pth vs int8_qdq';
+ if(values.includes(preferred))$('pair').value=preferred;
  render();
 }
 function render(){
@@ -86,6 +104,7 @@ function render(){
  $('count').textContent=filtered.length+' 个节点';
  table('layers',['层名','序号','算子','张量','相对 L2','余弦','最大绝对误差','MAE','权重 (发布 → 诊断)','SQNR (dB)','最差帧','形状','状态'],filtered.map(r=>[r.name,r.order,r.op,r.tensor,num(r.relative_l2),num(r.cosine),num(r.max_abs),num(r.mae),r.release_weight||r.diagnostic_weight?(r.release_weight||'?')+' → '+(r.diagnostic_weight||'?'):'—',num(r.sqnr_db),r.worst_frame,r.shape,r.status]));
 }
+if(!d.layers.some(r=>r.kind==='release'))$('kind').querySelector('[value="release"]').remove();
 if(!d.layers.some(r=>r.kind==='rounding'))$('kind').querySelector('[value="rounding"]').remove();
 $('kind').onchange=refresh;$('pair').onchange=render;$('sort').onchange=render;$('search').oninput=render;
 refresh();

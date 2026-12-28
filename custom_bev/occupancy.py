@@ -161,7 +161,8 @@ class RayOccupancyDataset(LidarFrameDataset):
 
     def __init__(self, bev_step, z_bins, lidar_dim, inference=False, occ_sweeps=0,
                  history_weight=0.5, fill_weight=0., occ_mode='binary', sensor_height=None,
-                 ground_tolerance=.18, **kwargs):
+                 ground_tolerance=.18, dense_occ=False, max_age_us=2000000,
+                 ground_radius=1.6, **kwargs):
         super().__init__(inference=inference, with_boxes=False, lidar_dim=lidar_dim, **kwargs)
         self.with_target = not inference
         if occ_mode not in ('binary', 'three'):
@@ -179,7 +180,7 @@ class RayOccupancyDataset(LidarFrameDataset):
         self.history = {}
         pc = kwargs['pc_range']
         if z_bins <= 0 or any(not pc[i] <= 0 < pc[i + 3] for i in range(3)):
-            raise ValueError('Use a positive z_bins and a range containing the LiDAR origin')
+            raise ValueError('Use a positive z_bins and a range containing the reference origin')
         self.lower = np.array(pc[:3], np.float64)
         self.step = np.array([bev_step, bev_step, (pc[5] - pc[2]) / z_bins])
         self.shape = tuple(grid_shape(pc, bev_step) + [z_bins])
@@ -190,7 +191,21 @@ class RayOccupancyDataset(LidarFrameDataset):
                     raise ValueError(f'{frame["timestamp"]}: OCC supervision needs a LiDAR cloud')
                 if self.three:
                     self.stats['point_label_frames' if self._label_path(frame) else 'geometry_frames'] += 1
-        if self.training and occ_sweeps and any(r[0].get('sweeps') for r in self.records):
+        self.dense_occ = self.training and dense_occ
+        self.ground_radius = ground_radius
+        if self.dense_occ:
+            from .dense_history import training_history
+            if not self.three or self.coordinate_frame != 'ego':
+                raise ValueError('Dense ray targets require --occ-mode three and an Ego grid')
+            timelines = training_history(self.root, manifest(self.root), occ_sweeps, max_age_us)
+            for i, (frame, *_) in enumerate(self.records):
+                scans = timelines.get((frame.get('scene'), int(frame['timestamp'])))
+                if scans:
+                    self.history[i] = scans
+                    self.stats['sweeps'] += len(scans)
+            if occ_sweeps and not self.history:
+                print('WARNING: no usable history. Check scene, motion and time gaps. Using current ground only.')
+        elif self.training and occ_sweeps and any(r[0].get('sweeps') for r in self.records):
             sources = {}
             for f in manifest(self.root):
                 if not f.get('lidar'):
@@ -209,8 +224,15 @@ class RayOccupancyDataset(LidarFrameDataset):
         if self.three and self.with_target and frame.get('point_labels'):
             return self.root / frame['point_labels']
 
-    def _classify(self, points, hits):
+    def _classify(self, points, hits, index, pose=None):
         if self.three and hits is None:
+            # Fit in level, sensor-centred axes. The height prior is relative
+            # to the sensor, so do not translate or augment these points.
+            if self.coordinate_frame == 'ego':
+                rotation = self.lidar_transforms[index][:3, :3]
+                if pose is not None:
+                    rotation = rotation @ pose[:3, :3]
+                points = points @ rotation.T
             return ground_hits(points, self.sensor_height, self.ground_tolerance)
         return hits
 
@@ -221,14 +243,14 @@ class RayOccupancyDataset(LidarFrameDataset):
     def _history_labels(self, index, bev, scale):
         for sweep, pose in self.history.get(index, []):
             points, hits = read_scan(self.root / sweep['lidar'], self.lidar_dim, self._label_path(sweep))
-            hits = self._classify(points, hits)
+            hits = self._classify(points, hits, index)
             boxes = self._boxes(sweep)
             if len(boxes):
                 keep = ~inside_boxes(points, boxes, .2)
                 points = points[keep]
                 if hits is not None:
                     hits = hits[keep]
-            matrix = bev @ pose
+            matrix = bev @ self.lidar_transforms[index] @ pose
             yield ray_labels(transform_points(points, matrix), self.lower, self.step,
                              self.shape, matrix[:3, 3], scale, hits)
 
@@ -254,21 +276,28 @@ class RayOccupancyDataset(LidarFrameDataset):
         sample, points, bev, hits = self._sample(index, need_points=self.with_target,
                                                  point_labels=self._label_path(frame))
         if self.with_target:
-            hits = self._classify(points, hits)
+            hits = self._classify(points, hits, index)
             scale = np.linalg.norm(bev[:3, 0])
-            if self.bev_aug:
-                points = transform_points(points, bev)
-            target = ray_labels(points, self.lower, self.step, self.shape, min_range=scale,
-                                hit_classes=hits)
+            matrix = bev @ self.lidar_transforms[index]
+            if self.bev_aug or self.coordinate_frame == 'ego':
+                points = transform_points(points, matrix)
+            target = ray_labels(points, self.lower, self.step, self.shape, matrix[:3, 3],
+                                min_range=scale, hit_classes=hits)
             if not np.any((target == 1) | (target == 2)):
                 raise ValueError(f'{frame["timestamp"]}: no in-range LiDAR returns')
             if self.training:
                 if preview:
                     sample['occ_reference'] = target
-                blocked = self._foreground(frame, target, bev, scale) if index in self.history else None
-                history = self._history_labels(index, bev, scale)
-                target, weight, stats = merge_occupancy(
-                    target, history, self.history_weight, self.fill_weight, blocked)
+                if self.dense_occ:
+                    from .dense_occ import fuse
+                    target, weight, stats, source = fuse(self, index, matrix, scale, target, points, hits)
+                    if preview:
+                        sample['occ_source'] = source
+                else:
+                    blocked = self._foreground(frame, target, matrix, scale) if index in self.history else None
+                    history = self._history_labels(index, bev, scale)
+                    target, weight, stats = merge_occupancy(
+                        target, history, self.history_weight, self.fill_weight, blocked)
                 sample['occ_weight'] = torch.from_numpy(weight)
                 sample['img_metas']['occ_stats'] = stats
             sample['occ'] = torch.from_numpy(target)
@@ -315,7 +344,7 @@ def check_occupancy(ds, args):
             counts += np.bincount(target.ravel(), minlength=256)
             if index == args.index:
                 draw_semantic(args.work_dir / 'occ_target.png', [(target, 'Semantic labels')])
-        report = dict(ds.stats, mask=ds.occ_mask,
+        report = dict(ds.stats, coordinate_frame=ds.coordinate_frame, mask=ds.occ_mask,
                       counts=dict(zip(SEMANTIC_CLASSES, counts[:18].tolist())),
                       observed=int(counts[:18].sum()), ignored=int(counts[255]))
         write_json(args.work_dir / 'check.json', report)
@@ -327,7 +356,7 @@ def check_occupancy(ds, args):
         counts += [int(np.sum(target == k)) for k in (0, 1, 2, 255)]
         if index == args.index:
             draw_occupancy(args.work_dir / 'occ_target.png', target, three=ds.three)
-    report = dict(ds.stats, free=int(counts[0]), occupied=int(counts[1]+counts[2]), unknown=int(counts[3]))
+    report = dict(ds.stats, coordinate_frame=ds.coordinate_frame, free=int(counts[0]), occupied=int(counts[1]+counts[2]), unknown=int(counts[3]))
     if ds.three:
         report.update(ground=int(counts[1]), obstacle=int(counts[2]))
     write_json(args.work_dir / 'check.json', report)
@@ -353,7 +382,9 @@ def evaluate_occupancy(ds, cfg, args, device, state):
             pred = decode_occupancy(scores[i], threshold)
             extra = dict(prediction=pred, class_names=names) if names else {}
             np.savez_compressed(str(out / f'{idx:06d}.npz'), probability=scores[i],
-                                step_xyz=ds.step, lower_xyz=ds.lower, timestamp=meta['timestamp'], **extra)
+                                step_xyz=ds.step, lower_xyz=ds.lower, timestamp=meta['timestamp'],
+                                coordinate_frame=ds.coordinate_frame, lidar_to_grid=ds.lidar_transforms[idx],
+                                layout='ZYX', **extra)
             target = None if labels is None else labels[i].numpy()
             if target is not None:
                 matrix += confusion(target, pred, n)
@@ -368,7 +399,8 @@ def evaluate_occupancy(ds, cfg, args, device, state):
                     draw_occupancy(path, target, pred, three=ds.three)
     print(f'{len(ds)} voxel predictions -> {out}')
     if ds.with_target:
-        report = dict(epoch=state['epoch'], frames=len(ds), **occ_summary(matrix))
+        report = dict(epoch=state['epoch'], frames=len(ds), coordinate_frame=ds.coordinate_frame,
+                      **occ_summary(matrix))
         if ds.semantic:
             report.update(mask=ds.occ_mask, mode='semantic')
         elif ds.three:

@@ -1,4 +1,4 @@
-"""MMDetection3D 0.17.1 dataset for camera input and LiDAR-frame targets."""
+"""MMDetection3D 0.17.1 dataset for camera input and Ego or LiDAR targets."""
 from collections import Counter
 from pathlib import Path
 
@@ -10,36 +10,12 @@ from mmdet3d.core.bbox import LiDARInstance3DBoxes
 from torch.utils.data import Dataset
 
 from .augmentation import (augment_image, grid_visibility, image_view_transform,
-                           photometric_distortion, resize_matrix, sample_bev, transform_boxes)
+                           photometric_distortion, resize_matrix, sample_bev, transform_boxes,
+                           transform_points)
 from .cloud import read_scan
 from .depth import depth_targets
-from .geometry import camera, read_box, read_json, swap_box_convention
-
-
-def manifest(root):
-    frames = read_json(Path(root) / 'frames.json')
-    if not isinstance(frames, list) or not frames:
-        raise ValueError('frames.json must be a non-empty array')
-    scenes, keys, images = {}, set(), set()
-    for i, frame in enumerate(frames):
-        split = frame.get('split', 'train')
-        scene = frame.get('scene')
-        if split not in ('train', 'val', 'test'):
-            raise ValueError(f'frame {i}: invalid split {split}')
-        if scene and scenes.setdefault(scene, split) != split:
-            raise ValueError(f'Scene {scene} occurs in multiple splits')
-        key = (scene, frame['timestamp'])
-        if key in keys:
-            raise ValueError(f'Duplicate frame {key}')
-        keys.add(key)
-        cams = frame['cams']
-        if not cams:
-            raise ValueError(f'{key}: no images')
-        for path in cams.values():
-            if path in images:
-                raise ValueError(f'{key}: duplicate image {path}')
-            images.add(path)
-    return frames
+from .geometry import (calibration_for, camera, grid_annotations, grid_frame, lidar_to_grid,
+                       manifest, read_box, swap_box_convention)
 
 
 def load_image(path):
@@ -91,7 +67,7 @@ class LidarFrameDataset(Dataset):
     def __init__(self, root, split, classes, input_size, pc_range,
                  single_class=False, inference=False, max_objs=500, cameras=None,
                  training=False, image_aug=None, bev_aug=None, depth=None, lidar_dim=5,
-                 with_boxes=True, grid_mask=None):
+                 with_boxes=True, grid_mask=None, train_limit=0):
         if training and (split != 'train' or inference):
             raise ValueError('Training transforms require a labeled train split')
         self.root = Path(root)
@@ -106,6 +82,7 @@ class LidarFrameDataset(Dataset):
         self.single_class = single_class
         self.inference = inference
         self.training = training
+        self.train_limit = train_limit if training else 0
         self.with_boxes = with_boxes and not inference
         self.image_aug = image_aug if training else None
         self.grid_mask = grid_mask if training else None
@@ -115,8 +92,11 @@ class LidarFrameDataset(Dataset):
         self.max_objs = max_objs
         self.unfiltered = []
         limits = np.array(pc_range, np.float32)
-        calibrations = {}
+        self.coordinate_frame = None
+        self.lidar_transforms = []
         for frame in manifest(root):
+            if training and train_limit and len(self.records) == train_limit:
+                break
             if split != 'all' and frame.get('split', 'train') != split:
                 continue
             if self.cameras is None:
@@ -124,17 +104,18 @@ class LidarFrameDataset(Dataset):
             try:
                 if set(self.cameras) != set(frame['cams']):
                     raise ValueError(f'Expected cameras {self.cameras}, got {list(frame["cams"])}')
-                path = self.root / frame.get('calib', 'calib.json')
-                if path not in calibrations:
-                    calib = read_json(path)
-                    calibrations[path] = [camera(calib, name) for name in self.cameras]
+                calib = calibration_for(self.root, frame)
+                coord = grid_frame(calib)
+                if self.coordinate_frame is not None and coord != self.coordinate_frame:
+                    raise ValueError('Cannot mix Ego and LiDAR grids in a dataset')
+                self.coordinate_frame = coord
+                self.lidar_transforms.append(lidar_to_grid(calib))
+                camera_models = [camera(calib, name) for name in self.cameras]
                 if self.depth and frame.get('lidar'):
                     if not (self.root / frame['lidar']).is_file():
                         raise ValueError(f"Missing depth cloud: {frame['lidar']}")
                     self.stats['depth_frames'] += 1
-                ann = read_json(self.root / frame['anns']) if self.with_boxes else []
-                if not isinstance(ann, list):
-                    raise ValueError('annotations must be a list. Use [] for an empty scene.')
+                ann = grid_annotations(self.root, frame) if self.with_boxes else []
                 boxes, labels = [], []
                 for obj in ann:
                     name = self.CLASSES[0] if single_class else obj['category']
@@ -158,9 +139,11 @@ class LidarFrameDataset(Dataset):
                         raise ValueError(f'{len(labels)} boxes exceed max_objs={max_objs}')
                     self.stats['boxes'] += len(labels)
                     self.stats['empty'] += int(len(labels) == 0)
-                self.records.append((frame, calibrations[path], boxes, labels))
+                self.records.append((frame, camera_models, boxes, labels))
             except (KeyError, ValueError, OSError, np.linalg.LinAlgError) as e:
                 raise ValueError(f'{frame["timestamp"]}: {e}') from e
+        if training and train_limit > len(self.records):
+            raise ValueError('--overfit-frames exceeds train split length')
         self.stats['frames'] = len(self.records)
         if not self.stats['depth_frames']:
             self.depth = None
@@ -181,22 +164,27 @@ class LidarFrameDataset(Dataset):
         points = hits = None
         if need_points or (self.depth and frame.get('lidar')):
             points, hits = read_scan(self.root / frame['lidar'], self.lidar_dim, point_labels)
+        # Keep raw points for sensor-frame ground fitting, but project in the camera grid.
+        depth_points = points
+        if self.depth and points is not None and self.coordinate_frame == 'ego':
+            depth_points = transform_points(points, self.lidar_transforms[index])
         imgs, intrinsics, transforms, depths = [], [], [], []
         visible = grid_visibility(self.input_size, **self.grid_mask) if self.grid_mask else None
-        for name, (k, cam2lidar) in zip(self.cameras, calib):
+        for name, (k, cam2grid) in zip(self.cameras, calib):
             image = load_image(self.root / frame['cams'][name])
             norm, resized_k, crop_k = prepare_image(image, k, self.input_size, self.image_aug)
             if visible is not None:
                 norm *= visible[None]
             imgs.append(norm)
             intrinsics.append(resized_k)
-            transforms.append(bev @ cam2lidar)
+            transforms.append(bev @ cam2grid)
             if self.depth:
-                depths.append(depth_targets(points, cam2lidar, resized_k, self.input_size,
+                depths.append(depth_targets(depth_points, cam2grid, resized_k, self.input_size,
                                             self.depth, k, image.shape[:2], crop_k, visible))
         item = dict(
             img=torch.from_numpy(np.stack(imgs)),
             intrinsics=torch.from_numpy(np.array(intrinsics, np.float32)),
+            # Stable model input name. Matrices map cameras into the active reference frame.
             cam2lidar=torch.from_numpy(np.array(transforms, np.float32)),
             img_metas=dict(index=index, timestamp=frame['timestamp'],
                            box_type_3d=LiDARInstance3DBoxes))

@@ -8,5 +8,7 @@
   "min_agreement": 0.97,
   "min_frames": 100,
   "min_scenes": 5,
+  "max_e2e_p95_ms": 150,
+  "max_e2e_p99_ms": 200,
   "max_p95_ms": 25
 }

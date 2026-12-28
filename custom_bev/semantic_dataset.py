@@ -8,6 +8,7 @@ from mmdet.datasets import DATASETS
 from scipy.ndimage import affine_transform
 
 from .dataset import LidarFrameDataset
+from .geometry import check_grid_frame
 from .taxonomy import FREE, SEMANTIC_CLASSES, UNKNOWN, grid_params, label_path
 
 
@@ -30,8 +31,9 @@ def warp_grid(grid, bev, lower, step, fill):
     )
 
 
-def read_grid(path, frame, shape, lower, step, mask_kind):
+def read_grid(path, frame, shape, lower, step, mask_kind, coordinate_frame='lidar', lidar_transform=None):
     with np.load(str(path), allow_pickle=False) as z:
+        check_grid_frame(z, coordinate_frame, path, lidar_transform)
         sem, source = z['semantics'], z['source']
         if (
             sem.shape != shape
@@ -119,7 +121,8 @@ class SemanticOccupancyDataset(LidarFrameDataset):
             return sample
         frame = self.records[index][0]
         target, source = read_grid(
-            label_path(self.root, frame), frame, self.shape, self.lower, self.step, self.occ_mask
+            label_path(self.root, frame), frame, self.shape, self.lower, self.step, self.occ_mask,
+            self.coordinate_frame, self.lidar_transforms[index]
         )
         if self.training:
             target = warp_grid(target, bev, self.lower, self.step, UNKNOWN)

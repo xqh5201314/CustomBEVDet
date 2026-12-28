@@ -146,6 +146,9 @@ class LiftSplat(nn.Module):
             raise ValueError('Expected H,W multiples of 32 and positive depth bins')
         self.nx, self.ny = grid_shape(pc_range, step)
         self.step = step
+        # Match CUDA and the C++ runner's FP32 reciprocal followed by a multiply.
+        # CPU division can round a position just below an integer before floor().
+        self.inv_step = torch.tensor(step, dtype=torch.float32).reciprocal().item()
         self.register_buffer('bounds', torch.tensor(pc_range, dtype=torch.float32))
         d, y, x = torch.meshgrid(torch.arange(*depth, dtype=torch.float32),
                                  torch.linspace(0, h - 1, h // 16),
@@ -155,6 +158,7 @@ class LiftSplat(nn.Module):
         self.depth_net = nn.Conv2d(in_channels, self.bins + out_channels, 1)
 
     @torch.no_grad()
+    @torch.cuda.amp.autocast(enabled=False)
     def indices(self, intrinsics, cam2lidar):
         b, n = intrinsics.shape[:2]
         proj = cam2lidar[..., :3, :3] @ torch.inverse(intrinsics)
@@ -162,7 +166,7 @@ class LiftSplat(nn.Module):
         xyz = self.frustum.reshape(-1, 3) @ proj.transpose(-2, -1)
         xyz = xyz + cam2lidar[..., :3, 3].unsqueeze(-2)
         valid = ((xyz >= self.bounds[:3]) & (xyz < self.bounds[3:])).all(-1)
-        xy = torch.floor((xyz[..., :2] - self.bounds[:2]) / self.step).long()
+        xy = torch.floor((xyz[..., :2] - self.bounds[:2]) * self.inv_step).long()
         x, y = xy.unbind(-1)
         valid &= (x < self.nx) & (y < self.ny)
         offset = torch.arange(b, device=x.device)[:, None, None] * (self.nx * self.ny)
@@ -176,6 +180,9 @@ class LiftSplat(nn.Module):
         if features.shape[-2:] != self.frustum.shape[1:3]:
             raise ValueError('Expected stride-16 image features')
         output = self.depth_net(features).flatten(2)
+        if torch.is_autocast_enabled():
+            # Depth probabilities and scatter reductions need FP32 range.
+            output = output.float()
         logits = output[:, :self.bins]
         depth = logits.softmax(1)
         context = output[:, self.bins:].transpose(1, 2)
@@ -235,7 +242,9 @@ class CustomBEVDet(CenterPoint):
     def forward_train(self, img, intrinsics, cam2lidar, img_metas,
                       gt_bboxes_3d, gt_labels_3d, depth_target=None):
         feats, losses = self._encode(img, intrinsics, cam2lidar, depth_target)
-        losses.update(self.forward_pts_train(feats, gt_bboxes_3d, gt_labels_3d, img_metas))
+        # The legacy CenterHead focal loss takes logs of clipped probabilities.
+        with torch.cuda.amp.autocast(enabled=False):
+            losses.update(self.forward_pts_train([feats[0].float()], gt_bboxes_3d, gt_labels_3d, img_metas))
         return losses
 
     def forward_test(self, img, intrinsics, cam2lidar, img_metas):
@@ -270,7 +279,7 @@ class CameraOCC(CustomBEVDet):
     def forward_train(self, img, intrinsics, cam2lidar, img_metas, occ,
                       depth_target=None, occ_weight=None):
         feats, losses = self._encode(img, intrinsics, cam2lidar, depth_target)
-        logits = self.voxel_logits(feats[0])
+        logits = self.voxel_logits(feats[0]).float()
         if self.channels == 1:
             losses['loss_occ'] = occupancy_loss(logits, occ, self.positive_weight, occ_weight)
         else:

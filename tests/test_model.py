@@ -51,6 +51,17 @@ def test_lift_splat_batch_and_camera_sum():
     assert torch.all(features.grad == 1.)
 
 
+def test_projection_uses_same_grid_boundary_as_cpp():
+    view = LiftSplat(1, 1, (32, 32), [0, 0, 0, 102.4, 102.4, 2], .8, [1., 2., 1.])
+    k = torch.eye(3)[None, None]
+    pose = torch.eye(4)[None, None]
+    # One representable FP32 value below 54.4. Division and reciprocal
+    # multiplication put this point in adjacent cells (67 and 68).
+    pose[0, 0, 0, 3] = 54.39999771118164
+    valid, cells = view.indices(k, pose)
+    assert valid[0, 0, 0] and cells[0].item() == 68
+
+
 def test_one_to_one_matching():
     gt = np.array([[0, 0, 1, 4, 2, 1, 0, 2, 1]], np.float32)
     pred = np.repeat(gt, 3, axis=0)

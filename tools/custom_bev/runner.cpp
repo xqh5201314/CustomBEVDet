@@ -2,7 +2,7 @@
 #include "decode.hpp"
 #include <NvInfer.h>
 #include <cuda_runtime.h>
-#include <chrono>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 
@@ -81,7 +81,16 @@ public:
                 "Image shape mismatch");
     }
 
-    Outputs infer(const Input& in, int warmup, int repeats, vector<double>& times) {
+    size_t contextBytes() const { return engine->getDeviceMemorySize(); }
+
+    size_t bufferBytes() const {
+        size_t bytes = 0;
+        for (const auto& kv : buffers) bytes += kv.second.bytes;
+        return bytes;
+    }
+
+    Outputs infer(const Input& in, int warmup, int repeats, vector<double>& times,
+                  FrameTiming* timing) {
         vector<void*> ptr(engine->getNbBindings(),nullptr);
         auto upload = [&](const string& name, const auto& values, DataType type) {
             const int i = binding(name,true,type);
@@ -115,15 +124,23 @@ public:
                                  values.size()*sizeof(values[0]),cudaMemcpyHostToDevice));
         };
         for (int i=-warmup; i<repeats; ++i) {
-            auto start = std::chrono::steady_clock::now();
+            const auto start = FrameTiming::Clock::now();
+            if (timing) timing->finish(timing->setup,start);
             copy("img",in.img);
             for (const auto& kv:in.indices) copy(kv.first,kv.second);
+            if (timing) {
+                // A pageable H2D copy may return before the transfer is complete.
+                cudaCheck(cudaStreamSynchronize(nullptr));
+                timing->finish(timing->h2d);
+            }
             require(context->executeV2(ptr.data()),"TensorRT inference failed");
+            if (timing) timing->finish(timing->execute);
             for (auto& [name,values]:outputs)
                 cudaCheck(cudaMemcpy(values.data(),buffers[name].data,values.size()*sizeof(float),
                                      cudaMemcpyDeviceToHost));
-            auto elapsed = std::chrono::steady_clock::now()-start;
-            if (i>=0) times.push_back(std::chrono::duration<double,std::milli>(elapsed).count());
+            const auto end = FrameTiming::Clock::now();
+            if (timing) timing->finish(timing->d2h,end);
+            else if (i>=0) times.push_back(milliseconds(end-start));
         }
         for (auto& [name,values]:outputs) {
             require(std::all_of(values.begin(),values.end(),[](float v){return std::isfinite(v);}),
@@ -132,15 +149,47 @@ public:
         return outputs;
     }
 };
+
+struct Sample {
+    int repeat;
+    size_t frame;
+    std::int64_t timestamp;
+    FrameTiming timing;
+    size_t freeBytes, ioBytes;
+};
+
+void writeProfile(const fs::path& output, const vector<Sample>& samples, size_t total,
+                  size_t initialFree, size_t loadedFree, size_t context) {
+    auto memory = openOutput(output/"profile_memory.json");
+    memory << "{\"total_bytes\":" << total << ",\"initial_free_bytes\":" << initialFree
+           << ",\"loaded_free_bytes\":" << loadedFree << ",\"context_bytes\":" << context << "}\n";
+    memory.close();
+    auto csv = openOutput(output/"profile.csv");
+    csv << "repeat,frame,timestamp,read_decode_ms,preprocess_ms,geometry_ms,setup_ms,"
+           "h2d_ms,execute_ms,d2h_ms,postprocess_ms,inference_ms,e2e_ms,device_free_bytes,"
+           "io_buffer_bytes\n" << std::setprecision(12);
+    for (const auto& s : samples) {
+        const auto& t = s.timing;
+        csv << s.repeat << ',' << s.frame << ',' << s.timestamp;
+        for (auto d : {t.readDecode,t.preprocess,t.geometry,t.setup,t.h2d,t.execute,t.d2h,
+                       t.postprocess,t.inference(),t.e2e()})
+            csv << ',' << milliseconds(d);
+        csv << ',' << s.freeBytes << ',' << s.ioBytes << '\n';
+    }
+    csv.close();
+}
 } // namespace custom_bev
 
 int main(int argc, char** argv) try {
     using namespace custom_bev;
-    bool prepareOnly=argc==7 && string(argv[5])=="--prepare";
-    bool bench=argc==8 && string(argv[5])=="--bench";
-    require(argc==5 || (argc==6 && string(argv[5])=="--dump") || prepareOnly || bench,
-            "Usage: custom_infer MODEL_DIR DATA_ROOT SPLIT OUTPUT_DIR [--dump|--prepare N|--bench WARMUP REPEATS]");
-    const int warmup=bench ? std::stoi(argv[6]) : 0, repeats=bench ? std::stoi(argv[7]) : 1;
+    const bool prepareOnly=argc==7 && string(argv[5])=="--prepare";
+    const bool bench=argc==8 && string(argv[5])=="--bench";
+    const bool profile=argc==8 && string(argv[5])=="--profile";
+    const bool measured=bench || profile;
+    require(argc==5 || (argc==6 && string(argv[5])=="--dump") || prepareOnly || measured,
+            "Usage: custom_infer MODEL_DIR DATA_ROOT SPLIT OUTPUT_DIR "
+            "[--dump|--prepare N|--bench WARMUP REPEATS|--profile WARMUP REPEATS]");
+    const int warmup=measured ? std::stoi(argv[6]) : 0, repeats=measured ? std::stoi(argv[7]) : 1;
     const int limit=prepareOnly ? std::stoi(argv[6]) : 0;
     require(warmup>=0 && repeats>0 && (!prepareOnly || (limit>0 && string(argv[3])=="train")),
             "Invalid benchmark arguments or calibration split");
@@ -149,56 +198,81 @@ int main(int argc, char** argv) try {
     const Node meta=YAML::LoadFile((model/"model.json").string());
     const Node frames=YAML::LoadFile((data/"frames.json").string());
     require(frames.IsSequence(),"frames.json must be a list");
+    vector<Node> selected;
+    for (const auto& frame:frames) {
+        if (split!="all" && frame["split"].as<string>("train")!=split) continue;
+        selected.push_back(frame);
+        if (prepareOnly && int(selected.size())==limit) break;
+    }
+    require(!selected.empty(),"No frames for split "+split);
     cv::setNumThreads(1);
     // Sample outside the timed loop. This is device-wide free memory, not a process peak.
-    size_t initialFree=0, totalMemory=0, maxDelta=0;
-    if (bench) cudaCheck(cudaMemGetInfo(&initialFree, &totalMemory));
+    size_t initialFree=0, loadedFree=0, totalMemory=0, maxDelta=0;
+    if (measured) cudaCheck(cudaMemGetInfo(&initialFree, &totalMemory));
     std::unique_ptr<Runner> runner;
     if (!prepareOnly) runner=std::make_unique<Runner>(model,meta);
+    if (profile) cudaCheck(cudaMemGetInfo(&loadedFree, &totalMemory));
     vector<double> times;
+    vector<Sample> samples;
     const auto grid=model/"frustum.f32";
     const auto size=fs::file_size(grid);
     require(size%sizeof(float)==0,"Invalid frustum file");
     vector<float> frustum(size/sizeof(float));
     std::ifstream input(grid,std::ios::binary);
     require(bool(input.read(reinterpret_cast<char*>(frustum.data()),size)),"Cannot read model frustum");
-    int index=0;
-    for (const auto& frame:frames) {
-        if (split!="all" && frame["split"].as<string>("train")!=split) continue;
-        const auto dir=output/std::to_string(index);
-        const Input in=prepare(data,frame,meta,frustum);
-        fs::create_directories(dir);
-        Outputs out;
-        if (runner) {
-            out=runner->infer(in,warmup,repeats,times);
-            if (bench) {
+    // --bench reuses a frame's prepared tensors. --profile reruns the entire
+    // split, including image and calibration reads, for every warmup and repeat.
+    const int passes=profile ? repeats : 1;
+    for (int pass=profile ? -warmup : 0; pass<passes; ++pass) {
+        for (size_t index=0; index<selected.size(); ++index) {
+            const auto& frame=selected[index];
+            FrameTiming elapsed;
+            FrameTiming* timing=profile ? &elapsed : nullptr;
+            const Input in=prepare(data,frame,meta,frustum,timing);
+            Outputs out;
+            Predictions predictions;
+            if (runner) {
+                out=runner->infer(in,bench ? warmup : 0,bench ? repeats : 1,times,timing);
+                predictions=postprocess(out,meta);
+                if (timing) timing->finish(timing->postprocess);
+            }
+            if (measured && pass>=0) {
                 size_t freeNow;
                 cudaCheck(cudaMemGetInfo(&freeNow, &totalMemory));
                 if (initialFree>freeNow) maxDelta=std::max(maxDelta, initialFree-freeNow);
+                if (profile) {
+                    samples.push_back({pass,index,frame["timestamp"].as<std::int64_t>(),elapsed,
+                                       freeNow,runner->bufferBytes()});
+                    times.push_back(milliseconds(elapsed.inference()));
+                }
             }
-            savePredictions(out,meta,dir);
+            if (pass+1!=passes) continue;
+            const auto dir=output/std::to_string(index);
+            fs::create_directories(dir);
+            if (runner) savePredictions(out,meta,dir,predictions);
+            if (argc>5) {
+                dump(dir/"img.f32",in.img);
+                for (const auto& [name,v]:in.indices) dump(dir/(name+".i32"),v);
+                for (const auto& [name,v]:out)
+                    if (name!="probability") dump(dir/(name+".f32"),v);
+            }
+            auto stamp=openOutput(dir/"timestamp.txt");
+            stamp << frame["timestamp"].as<string>() << '\n';
+            stamp.close();
+            std::cout << meta["task"].as<string>() << " frame " << index << "  "
+                      << in.indices.at("ranks_bev").size() << " points, "
+                      << in.indices.at("interval_starts").size() << " intervals\n";
         }
-        if (argc>5) {
-            dump(dir/"img.f32",in.img);
-            for (const auto& [name,v]:in.indices) dump(dir/(name+".i32"),v);
-            for (const auto& [name,v]:out)
-                if (name!="probability") dump(dir/(name+".f32"),v);
-        }
-        auto stamp=openOutput(dir/"timestamp.txt");
-        stamp << frame["timestamp"].as<string>() << '\n';
-        stamp.close();
-        std::cout << meta["task"].as<string>() << " frame " << index++ << "  "
-                  << in.indices.at("ranks_bev").size() << " points, "
-                  << in.indices.at("interval_starts").size() << " intervals\n";
-        if (prepareOnly && index==limit) break;
     }
-    require(index>0,"No frames for split "+split);
-    if (bench) {
+    if (measured) {
         auto memory=openOutput(output/"device_delta_bytes.txt");
         memory << maxDelta << '\n';
         memory.close();
         auto file=openOutput(output/"timing_ms.txt");
         for (double ms: times) file << std::setprecision(12) << ms << '\n';
+        file.close();
+        if (profile)
+            writeProfile(output,samples,totalMemory,initialFree,loadedFree,runner->contextBytes());
     }
     return 0;
 } catch (const std::exception& err) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "timing.hpp"
 #include <Eigen/Dense>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -47,18 +48,30 @@ inline Eigen::Matrix4d pose(const Node& sensor) {
     return out;
 }
 
-inline Eigen::Matrix4d cameraToLidar(const Node& calib, const Node& cam) {
-    require(!(cam["cam2lidar"] && cam["lidar2cam"]), "Ambiguous extrinsic");
-    Eigen::Matrix4d m;
-    if (cam["cam2lidar"]) m = matrix<4>(cam["cam2lidar"]);
-    else if (cam["lidar2cam"]) m = matrix<4>(cam["lidar2cam"]).inverse();
-    else m = pose(calib["LIDAR_TOP"]).inverse() * pose(cam);
+inline Eigen::Matrix4d rigid(const Eigen::Matrix4d& m) {
     Eigen::Matrix3d r = m.topLeftCorner<3,3>();
     require(m.allFinite() && (m.row(3)-Eigen::RowVector4d(0,0,0,1)).norm() < 1.e-5
             && std::abs(r.determinant()-1) < .002
             && (r.transpose()*r-Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() < .002,
-            "Invalid camera-to-LiDAR transform");
+            "Invalid rigid transform");
     return m;
+}
+
+inline Eigen::Matrix4d cameraToGrid(const Node& calib, const Node& cam) {
+    const bool ego = calib["lidar2ego"].IsDefined();
+    require(int(cam["cam2lidar"].IsDefined()) + int(cam["lidar2cam"].IsDefined()) +
+            int(cam["cam2ego"].IsDefined()) <= 1, "Ambiguous extrinsic");
+    Eigen::Matrix4d toGrid = Eigen::Matrix4d::Identity();
+    if (ego) toGrid = rigid(matrix<4>(calib["lidar2ego"]));
+    if (cam["cam2ego"]) {
+        require(ego, "cam2ego requires lidar2ego");
+        return rigid(matrix<4>(cam["cam2ego"]));
+    }
+    Eigen::Matrix4d m;
+    if (cam["cam2lidar"]) m = matrix<4>(cam["cam2lidar"]);
+    else if (cam["lidar2cam"]) m = matrix<4>(cam["lidar2cam"]).inverse();
+    else m = pose(calib["LIDAR_TOP"]).inverse() * pose(cam);
+    return toGrid * rigid(m);
 }
 
 struct Input {
@@ -67,7 +80,7 @@ struct Input {
 };
 
 inline Input prepare(const fs::path& root, const Node& frame, const Node& meta,
-                     const vector<float>& frustum) {
+                     const vector<float>& frustum, FrameTiming* timing = nullptr) {
     const auto names = meta["cameras"].as<vector<string>>();
     const auto pc = meta["pc_range"].as<vector<float>>();
     const int h = meta["input_size"][0].as<int>(), w = meta["input_size"][1].as<int>();
@@ -78,16 +91,23 @@ inline Input prepare(const fs::path& root, const Node& frame, const Node& meta,
             && bins > 0 && step > 0 && pc.size() == 6, "Invalid model geometry");
     require(frame["cams"].size()==names.size(), "Camera set differs from training");
     require(frustum.size()==size_t(bins)*fh*fw*3, "Frustum size differs from model");
-    const Node calib = YAML::LoadFile((root/frame["calib"].as<string>("calib.json")).string());
     struct Point { int depth, feature, cell; };
     vector<Point> points;
     Input in;
     in.img.resize(names.size()*3*h*w);
+    if (timing) timing->finish(timing->preprocess);
+    const Node file = YAML::LoadFile((root/frame["calib"].as<string>("calib.json")).string());
+    const Node calib = file["by_timestamp"] ? file["by_timestamp"][frame["timestamp"].as<string>()] : file;
+    require(calib.IsDefined(), "Missing calibration for this timestamp");
+    const string coordinate = calib["lidar2ego"] ? "ego" : "lidar";
+    require(coordinate == meta["coordinate_frame"].as<string>("lidar"), "Calibration/grid frame mismatch");
     for (size_t n=0; n<names.size(); ++n) {
         const Node camera = calib[names[n]];
         const auto path = root/frame["cams"][names[n]].as<string>();
+        if (timing) timing->finish(timing->geometry);
         cv::Mat img = cv::imread(path.string(), cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
         require(!img.empty(), "Cannot decode "+path.string());
+        if (timing) timing->finish(timing->readDecode);
         const double sx = double(w)/img.cols, sy = double(h)/img.rows;
         cv::Mat resized;
         cv::resize(img, resized, cv::Size(w,h), 0, 0, cv::INTER_LINEAR);
@@ -98,12 +118,13 @@ inline Input prepare(const fs::path& root, const Node& frame, const Node& meta,
                 for (int c=0; c<3; ++c)
                     in.img[((n*3+c)*h+y)*w+x] = (float(row[x][2-c])-mean[c])/stdev[c];
         }
+        if (timing) timing->finish(timing->preprocess);
         Eigen::Matrix3d affine;
         affine << sx,0,(sx-1)*.5, 0,sy,(sy-1)*.5, 0,0,1;
         const Eigen::Matrix3f k = (affine*matrix<3>(camera["camera_intrinsic"])).cast<float>();
         require(k(0,0)>0 && k(1,1)>0 && std::abs(k.determinant())>1.e-8
                 && (k.row(2)-Eigen::RowVector3f(0,0,1)).norm()<1.e-5, "Invalid pinhole intrinsics");
-        const Eigen::Matrix4f m = cameraToLidar(calib,camera).cast<float>();
+        const Eigen::Matrix4f m = cameraToGrid(calib,camera).cast<float>();
         Eigen::Matrix3f inv;
         if (k(0,1)==0 && k(1,0)==0 && k(2,0)==0 && k(2,1)==0 && k(2,2)==1) {
             // Match the reciprocal and multiply order in the FP32 torch inverse.
@@ -137,7 +158,7 @@ inline Input prepare(const fs::path& root, const Node& frame, const Node& meta,
             }
         }
     }
-    require(!points.empty(), "No frustum points within LiDAR grid");
+    require(!points.empty(), "No frustum points within BEV grid");
     std::stable_sort(points.begin(),points.end(),[](Point a, Point b){ return a.cell<b.cell; });
     auto &rd = in.indices["ranks_depth"], &rf = in.indices["ranks_feat"], &rb = in.indices["ranks_bev"];
     auto &starts = in.indices["interval_starts"], &lengths = in.indices["interval_lengths"];
@@ -151,6 +172,7 @@ inline Input prepare(const fs::path& root, const Node& frame, const Node& meta,
         rf.push_back(p.feature);
         rb.push_back(p.cell);
     }
+    if (timing) timing->finish(timing->geometry);
     return in;
 }
 } // namespace custom_bev

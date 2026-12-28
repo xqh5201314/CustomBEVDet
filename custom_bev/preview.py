@@ -5,6 +5,7 @@ from collections import Counter
 import cv2
 import numpy as np
 
+from .augmentation import transform_points
 from .cloud import read_points
 from .dataset import load_image, public_boxes
 from .geometry import corners, write_json
@@ -123,7 +124,7 @@ def render(ds, cfg, args, path, predictions=None):
     if frame.get('lidar'):
         lidar = ds.root / frame['lidar']
         if lidar.exists() and lidar.suffix.lower() in ('.bin', '.npy', '.pcd'):
-            points = read_points(lidar, args.lidar_dim)
+            points = transform_points(read_points(lidar, args.lidar_dim), ds.lidar_transforms[args.index])
         else:
             print(f'Optional cloud skipped: {lidar}')
     draw_map(canvas[48:48 + side, grid_width + gap:-gap], cfg.pc_range, points, layers)

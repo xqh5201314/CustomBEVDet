@@ -15,6 +15,7 @@ import numpy as np
 from .dataset import LidarFrameDataset, manifest
 from .detection_metrics import ground_truth, score_records, summary as score_summary
 from .evaluate import match
+from .strategy import selection_label
 from .geometry import read_box, read_json, write_json
 from .occ_metrics import confusion
 
@@ -23,7 +24,10 @@ def read_run(root, task):
     directory = root / task
     settings = read_json(directory / 'settings.json')
     history = read_json(directory / 'history.json')
-    if not history or any('metrics' not in r for r in history):
+    extension = '.json' if task == 'det' else '.npz'
+    if not history or any('metrics' not in r or not
+                          (directory / 'epochs' / (f"{r['epoch']:03d}" + extension)).is_file()
+                          for r in history):
         raise ValueError(f'{task}: provide a complete run with --record-val enabled')
     if [r['epoch'] for r in history] != list(range(1, len(history) + 1)):
         raise ValueError(f'{task}: history must start at epoch 1 and have no gaps')
@@ -33,6 +37,8 @@ def read_run(root, task):
 
 
 def best(rows):
+    if 'best_epoch' in rows[-1]:
+        return next(row for row in rows if row['epoch'] == rows[-1]['best_epoch'])
     if rows[-1].get('metrics', {}).get('miou') is not None:
         return max(rows, key=lambda r: (r['metrics']['miou'], r['epoch']))
     return min(rows, key=lambda r: r['val']['loss'])
@@ -58,7 +64,8 @@ def curves(root, histories, count):
     fig, axes = plt.subplots(2, 1 if only else 2, figsize=(10 if only else 14, 8.4), squeeze=False)
     fig.subplots_adjust(left=.102 if only else .064, right=.969, top=.816, bottom=.135, hspace=.59, wspace=.21)
     fig.text(.044, .927, ('' if only else 'BEV 检测与') + occ_name + ' 的训练表现', size=21, weight='bold')
-    choice = 'OCC 按验证 mIoU 最高选取' if three else '按验证损失最低选取'
+    choice = '，'.join(task + ' ' + selection_label(rows)
+                       for task, rows in zip(('检测', 'OCC'), histories) if rows)
     fig.text(.045, .875, f'按场景划分    /    {count[0]} 帧训练    {count[1]} 帧验证'
              f'      ·      {choice}，虚线标出选中轮次', color='#52677B', size=12)
     blue, amber, teal, purple = '#2768C9', '#D46925', '#008874', '#8950B6'
@@ -217,6 +224,7 @@ def snapshot_data(root, data, settings, histories, rescore=False):
                 nz=pred.shape[1], volume=base64.b64encode(zlib.compress(volume, 9)).decode('ascii'),
                 det=[r['metrics'] for r in histories[0]], occ=[r['metrics'] for r in histories[1]],
                 best=[best(h)['epoch'] if h else 0 for h in histories],
+                selection=[selection_label(h) if h else '' for h in histories],
                 score=det_cfg['score_threshold'] if histories[0] else None)
 
 
@@ -260,7 +268,7 @@ def main():
     shell = Path(__file__).with_name('standalone.html').read_text(encoding='utf8')
     name = '三分类 OCC' if report['three'] else '二值 OCC'
     title = ('' if args.occ_only else 'BEV 检测与') + name
-    desc = 'OCC 默认显示验证 mIoU 最高的一轮。' if report['three'] else 'OCC 默认显示验证损失最低的一轮。'
+    desc = 'OCC 默认显示' + report['selection'][1] + '的一轮。'
     if report['three']:
         val = settings[1]['val']
         desc += f"验证标签来自 {val.get('geometry_frames', 0)} 帧几何伪标签和 {val.get('point_label_frames', 0)} 帧逐点标签。"

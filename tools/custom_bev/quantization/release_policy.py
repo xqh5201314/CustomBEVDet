@@ -3,6 +3,7 @@
 import math
 
 from .common import stats
+from .frame_perf import summarize
 
 EPS = 1e-12
 
@@ -49,7 +50,7 @@ def validate_policy(meta, limits):
         choices = [keys[mode]]
     else:
         raise ValueError('Unsupported task')
-    diff = (required ^ set(limits)) - {'max_device_delta_mib'}
+    diff = (required ^ set(limits)) - {'max_device_delta_mib', 'max_e2e_p95_ms', 'max_e2e_p99_ms'}
     if diff:
         raise ValueError('Missing or unknown policy fields: ' + ', '.join(sorted(diff)))
     floors = limits['min_gt']
@@ -66,7 +67,7 @@ def validate_policy(meta, limits):
     for name in ('min_frames', 'min_scenes'):
         if type(limits[name]) != int or limits[name] < 1:
             raise ValueError('Invalid ' + name)
-    for name in ('max_p95_ms', 'max_device_delta_mib'):
+    for name in ('max_p95_ms', 'max_device_delta_mib', 'max_e2e_p95_ms', 'max_e2e_p99_ms'):
         if name in limits and not (number(limits[name]) and limits[name] > 0):
             raise ValueError('Invalid ' + name)
 
@@ -125,4 +126,17 @@ def check_release(score, meta, evaluation, limits, latency):
         mem = latency.get('device_delta_mib')
         if not number(mem) or not 0 < mem <= limits['max_device_delta_mib']:
             errors.append('Device memory delta missing or exceeds limit')
+    if evaluation.get('profile') or 'max_e2e_p95_ms' in limits or 'max_e2e_p99_ms' in limits:
+        try:
+            profile = latency['profile']
+            measured = summarize(profile['rows'], profile['memory'], score['timestamps'],
+                                 evaluation['repeats'], samples, latency['device_delta_mib'])
+            if measured != profile['summary']:
+                errors.append('Frame profile summary mismatch')
+            for field in ('p95_ms', 'p99_ms'):
+                limit = 'max_e2e_' + field
+                if limit in limits and measured['stages']['e2e_ms'][field] > limits[limit]:
+                    errors.append('End-to-end latency exceeds ' + limit)
+        except (TypeError, KeyError, ValueError) as exc:
+            errors.append('Missing or invalid full-frame profile: ' + str(exc))
     return dict(status='failed' if errors else 'passed', errors=errors)

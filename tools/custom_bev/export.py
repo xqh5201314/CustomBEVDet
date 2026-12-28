@@ -122,10 +122,13 @@ def main():
                                     for i, k in enumerate(RANKS)},
                       opset_version=13, custom_opsets={'custom': 1})
     info = dict(task=task, epoch=state['epoch'], cameras=cameras, classes=cfg.classes,
+                coordinate_frame=cfg.get('coordinate_frame', 'lidar'),
                 input_size=cfg.input_size, pc_range=cfg.pc_range, step=cfg.bev_step,
                 dims=[model.view.nx, model.view.ny, cfg.z_bins],
                 depth=cfg.depth, bins=model.view.bins, output_names=names,
                 supervised=state['supervised'])
+    if 'selection' in state:
+        info['selection'] = state['selection']
     if task == 'det':
         test = params.test_cfg.pts
         if test.nms_type != 'circle' or len(params.pts_bbox_head.tasks) != 1:

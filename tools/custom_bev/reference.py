@@ -76,6 +76,9 @@ def capture(task, args):
         model.pts_bbox_head.register_forward_hook(capture_heads)
     if not len(ds):
         raise ValueError('Empty split')
+    if (ds.coordinate_frame != cfg.get('coordinate_frame', 'lidar')
+            or ds.coordinate_frame != meta.get('coordinate_frame', 'lidar')):
+        raise ValueError('Checkpoint, export and dataset must use the same grid frame')
     for i, (frame, _, gt, labels) in enumerate(ds.records):
         item = ds[i]
         # Labels are used exclusively for scoring, never as inference inputs.

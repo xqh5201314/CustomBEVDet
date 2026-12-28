@@ -106,7 +106,7 @@ bash run.sh audit-layers --out build/quant_occ18 --study work_dirs/occ18 \
 
 相对 L2 为误差向量范数除以参考向量范数，分母下限为 1e-12。SQNR 为信号与误差能量比的分贝值。报告取逐帧最大绝对误差、最大相对 L2、最低余弦相似度和最低有限 SQNR，MAE 取帧均值。两侧全零时余弦记为 1，单侧全零时记为 0。
 
-FP32 发布端沿用原有严格判定。中间特征和诊断末端默认要求每帧相对 L2 不超过 `1e-4` 或最大绝对误差不超过 `2e-5`，相对阈值可通过 `--fp32-rel-l2` 调整。低精度可用 `--max-rel-l2`、`--min-cosine` 检查特征、激活舍入和诊断末端，用 `--max-drop`、`--min-agreement` 检查发布模型的任务指标下降量和预测一致率。误差下降量和一致率均用 0 到 1 的小数。未配置的检查组保持 `review`，超限写入 `failed` 并以非零状态退出。输入、身份或数值完整性错误直接终止，状态保留 `incomplete`。逐层报告独立于原有 `quantize` 和打包状态。
+FP32 发布端沿用原有严格判定。中间特征和诊断末端默认要求每帧相对 L2 不超过 `1e-4` 或最大绝对误差不超过 `2e-5`，相对阈值可通过 `--fp32-rel-l2` 调整。低精度可用 `--max-rel-l2`、`--min-cosine` 检查特征、激活舍入和诊断末端，用 `--max-drop`、`--min-agreement` 检查发布模型的任务指标下降量和预测一致率。误差下降量和一致率均用 0 到 1 的小数。未配置的检查组保持 `review`，超限写入 `failed` 并以非零状态退出。输入、身份或数值完整性检查报错会终止并写入 `failed`。未正常结束的进程可能留下 `incomplete`。逐层报告独立于原有 `quantize` 和打包状态。
 
 ## 自动混合精度搜索
 
@@ -159,6 +159,15 @@ bash run.sh search-mixed --out build/quant_occ18 --study work_dirs/occ18 \
 
 `quantize` 的 `passed` 表示选定的精度检查通过。`search-mixed` 的 `passed` 表示找到了满足搜索条件的候选。二者都可以用于定位差异，正式交付另用 `verify-release` 评估冻结的引擎。
 
+### 对搜索胜出的实际引擎做逐层复核
+
+```bash
+bash run.sh audit-layers --out build/quant_occ18 --winner build/quant_occ18/mixed_search \
+  --data data/mini_occ18 --study work_dirs/occ18 --frames 0
+```
+
+程序复核搜索计时和策略，再用获选的原始引擎重算 GT 评分。报告 `mixed_search/layer_audit/index.html` 将原始输出误差、插桩前后的输出偏差以及独立诊断图的中间层误差分开显示。旧版搜索缺少历史数据文件摘要，报告会标为 `legacy`。详见[输入与可观测范围](layer_winner.md)。
+
 ### 用已有引擎复测
 
 每次为 `--output` 指定新目录。命令只重编译本仓库的 C++ 参考程序，使用选中引擎和原插件。在同一批数据上重新运行 checkpoint、对应的 ONNX 和引擎，逐帧核对预处理、六个检测头或 OCC 概率、解码结果和 GT。QDQ 候选使用该策略量化后的 ONNX。原搜索目录及历史分数保持不变。
@@ -195,12 +204,28 @@ bash run.sh package --out build/release_001 --mode fp16
 | `min_agreement` | 三端两两比较。检测按同类且 XY 距离小于 0.5 米的一对一匹配 F1，OCC 仅计算已观察体素 |
 | `max_decoded` | 检测任务对匹配框逐项约束置信度、三维中心和尺寸。监督 yaw 或速度时还需对应的弧度、米每秒上限 |
 | `min_frames`、`min_scenes` | 有标注的 test 最少帧数及具名场景数 |
-| `max_p95_ms` | 逐帧预热后，检查 H2D、执行和 D2H 的合计延迟，排除图像预处理、解码和文件读写 |
+| `max_p95_ms` | 检查 H2D、执行和 D2H 三项合计的 P95，排除图像预处理、解码和文件读写 |
+| `max_e2e_p95_ms`、`max_e2e_p99_ms` | 可选。检查从读取图像到生成预测的完整单帧 P95 和 P99，单位为毫秒 |
 | `max_device_delta_mib` | 可选。引擎加载前与逐帧推理后设备空闲显存的最大下降量。受其他 GPU 进程影响，不能表示进程内存峰值 |
 
 `min_gt` 的检测字段为 `mAP` 加 `NDS`，适用标签不完整时可以明确选择 `NDS_custom` 替代 `NDS`。二值 OCC 使用 `occupied_iou`，三分类增加 `miou`、`obstacle_iou`，18 类使用 `miou` 和 `occupied_iou`。缺失指标、非有限值或错误的任务字段会阻止正式发布。
 
 同一份 `frames.json` 在量化前就应包含 train 和带标签的 test，有 val 时单独划分。test 不得参与训练、校准、选模、搜索和调门限。程序检查跨集合场景、时间戳和图像内容重复。实际使用历史仍需由数据管理流程确保。mini 的 8 帧 val 不能改名充当独立 test。
+
+### 端到端计时
+
+`verify-release` 使用 C++ 的 `--profile WARMUP REPEATS`。默认预热 3 轮，测量 10 轮。每轮按相同顺序逐帧读取整个指定集合，每次重新读取图片和标定、准备几何索引并生成预测。最后一轮额外保存该轮的数值对齐样本。模型加载、初始化、设备空闲显存采样和结果写盘在计时区间外。重复读取可能命中文件缓存。
+
+| 产物 | 用途 |
+|---|---|
+| `performance.md`、`performance.json` | 设备、引擎摘要、轮数、各阶段及整帧的均值、P50、P95 和 P99 |
+| `<精度>/<任务>/cpp/profile.csv` | 每次的轮次、帧序号、时间戳、八段耗时、推理与整帧耗时和显存采样 |
+| `<精度>/<任务>/cpp/profile_memory.json` | 加载前后设备空闲显存、设备总量及 TensorRT 上下文需求 |
+| `comparison.json` | 与验收记录绑定的实测样本，打包时按样本重新检查时长与门限 |
+
+整帧取从读取到预测的墙钟时间，再对所有帧取分位数。各阶段的 P95 不能相加得到整帧 P95。H2D 后同步以分开计时，TensorRT 使用同步执行，反映单帧串行参考路径。设备空闲显存受其他进程影响，I/O 缓冲区容量和上下文需求也不能直接相加推算进程峰值。
+
+`quantize` 和 `search-mixed` 沿用 `--bench`，对同一帧已准备好的输入重复测量传输和执行。正式选型时需另看完整帧延迟，并在目标硬件和真实输入上复核尾延迟。8 帧各测 5 轮只有 40 个样本，此时 P99 是最大样本值。
 
 ### 解码与证据
 

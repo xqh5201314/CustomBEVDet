@@ -97,6 +97,19 @@ def report(a, reports, engines, plan, ids, rows):
         production=gt,
         layers=rows,
     )
+    if getattr(a, 'winner', None):
+        summary['winner'] = a.selected
+        summary['observability'] = dict(
+            release='Unmodified engine outputs and inspector metadata only',
+            layer='Intermediate activations from separate instrumented graphs',
+            endpoint='Output drift between unmodified and instrumented graphs',
+        )
+        engine = engines[a.selected['mode']]
+        engine['changed_weights'] = [
+            name
+            for name, item in engine['release_layers'].items()
+            if item['weight'] != engine['diagnostic_layers'].get(name, {}).get('weight')
+        ]
     write_csv(a.output / 'production.csv', gt)
     write_csv(a.output / 'layers.csv', rows)
     save(a.output / 'audit.json', summary)

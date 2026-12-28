@@ -13,6 +13,8 @@ import numpy as np
 from .cli import HERE, TOOLS, ORT, VAD, run, validate_calibration, verify_files, onnx_dir
 from .common import MODES, digest, load, save
 from .report import evaluate
+from .evidence import source_inputs
+from .layer_winner import conv_types, manifest, select
 
 
 def arguments():
@@ -22,7 +24,9 @@ def arguments():
         '--study', type=Path, required=True, help='Checkpoint root containing det/ or occ/'
     )
     p.add_argument('--data', type=Path, required=True)
-    p.add_argument('--output', type=Path, help='Default OUT/layer_audit')
+    p.add_argument('--winner', type=Path, help='Audit the winner of this mixed_search directory')
+    p.add_argument('--audit', type=Path, help='Original search audit, default OUT/layer_audit')
+    p.add_argument('--output', type=Path, help='Default (WINNER or OUT)/layer_audit')
     p.add_argument(
         '--modes',
         nargs='+',
@@ -48,7 +52,18 @@ def arguments():
     ):
         p.error('Invalid sample count or threshold')
     a.out, a.study, a.data = a.out.resolve(), a.study.resolve(), a.data.resolve()
-    a.output = (a.output or a.out / 'layer_audit').resolve()
+    if a.winner:
+        if a.modes:
+            p.error('--winner selects FP32 and the winning mode automatically')
+        a.winner = a.winner.resolve()
+        a.audit = (a.audit or a.out / 'layer_audit').resolve()
+    elif a.audit:
+        p.error('--audit is only for --winner')
+    a.output = (a.output or (a.winner or a.out) / 'layer_audit').resolve()
+    if a.winner and (
+        a.output in (a.winner, a.audit) or a.output.exists() and any(a.output.iterdir())
+    ):
+        p.error('Use a fresh --output directory for winner audits')
     if a.output == a.out:
         p.error('Use a dedicated report directory, separate from the quantize run')
     a.output.mkdir(parents=True, exist_ok=True)
@@ -56,14 +71,17 @@ def arguments():
     a.logs.mkdir(exist_ok=True)
     os.environ.update(MPLCONFIGDIR=str(a.output / 'mpl'), CUBLAS_WORKSPACE_CONFIG=':4096:8')
     save(a.output / 'status.json', dict(status='incomplete'))
+    return a
+
+
+def prepare(a):
     record = load(a.out / 'run.json')
     a.config = cfg = record['config']
     if a.modes and set(a.modes).difference(cfg['modes']):
-        p.error('Requested engine missing from this run')
+        raise ValueError('Requested engine missing from this run')
     requested = a.modes or cfg['modes']
     a.task, a.weights = cfg['task'], cfg['weights']
     a.modes = [m for m in MODES if m in cfg['modes'] and (m == 'fp32' or m in requested)]
-    a.onnx_modes = [m for m in a.modes if m in ('fp32', 'int8_qdq')]
     a.checkpoint = a.study / a.task / a.weights
     if (
         a.task not in ('occ', 'det')
@@ -75,16 +93,23 @@ def arguments():
     ):
         raise ValueError('Run, checkpoint or dataset mismatch')
     verify_files(a.out, record['sha256'])
-    a.manifests = {}
-    for mode in a.modes:
-        m = load(a.out / mode / a.task / 'manifest.json')
-        if m['mode'] != mode or m['task'] != a.task:
-            raise ValueError('Manifest mismatch ' + mode)
-        verify_files(a.out, m['sha256'])
-        a.manifests[mode] = m
+    if a.winner:
+        a.manifests = {'fp32': manifest(a.out, a.task, 'fp32')}
+        select(a, record)
+        os.environ.update(
+            BEV_ORT_THREADS='1' if a.task == 'occ' else '4',
+            NUMBA_CACHE_DIR=str(a.logs / 'numba'),
+            XDG_CACHE_HOME=str(a.logs / 'cache'),
+        )
+    else:
+        a.manifests = {m: manifest(a.out, a.task, m) for m in a.modes}
+    a.onnx_modes = [m for m in a.modes if m in ('fp32', 'int8_qdq')]
     if any(m.startswith('int8') for m in a.modes):
         validate_calibration(a.out, a.task)
-    return a
+
+
+def source(a, mode):
+    return a.out if mode == 'fp32' else getattr(a, 'candidate', a.out)
 
 
 def production(a, root):
@@ -93,11 +118,18 @@ def production(a, root):
 
     task = a.task
     base = root / 'fp32' / task
+    runner = a.out / 'custom_infer'
+    if getattr(a, 'winner', None):
+        root.mkdir(parents=True, exist_ok=True)
+        (root / 'libcustom_pool.so').symlink_to(a.candidate / 'libcustom_pool.so')
+        run(a.logs / 'runner.log', 'env', 'OUT=' + str(root), 'bash', TOOLS / 'build.sh', 'runner')
+        runner = root / 'custom_infer'
+        a.selected['runner_sha256'] = digest(runner)
     for mode in a.modes:
         d = root / mode / task
         d.mkdir(parents=True)
-        for key in ('model.json', 'frustum.f32', 'model.engine', 'model.onnx'):
-            src = a.out / mode / task / key
+        for key in ('model.json', 'frustum.f32', 'model.engine', 'model.onnx', 'convs.json'):
+            src = source(a, mode) / mode / task / key
             if src.is_file():
                 (d / key).symlink_to(src)
     run(
@@ -132,7 +164,7 @@ def production(a, root):
         d = root / mode / task
         run(
             a.logs / ('release_' + mode + '.log'),
-            a.out / 'custom_infer',
+            runner,
             d,
             a.data,
             a.split,
@@ -152,6 +184,8 @@ def production(a, root):
             save(a.logs / ('failed_alignment_' + mode + '.json'), result)
             raise ValueError('Release alignment failure ' + str(result['errors']))
         reports[mode] = evaluate(result, task, mode, a.max_drop, a.min_agreement)
+        if getattr(a, 'winner', None) and result['timestamps'] != a.sources['timestamps']:
+            raise ValueError('Unexpected replay timestamps')
         if result['timestamps'] != reports['fp32']['timestamps']:
             raise ValueError('Mismatched release timestamps')
         print('release', mode, result['frames'], 'agreement', result['agreement'], flush=True)
@@ -159,22 +193,23 @@ def production(a, root):
     return reports
 
 
-def diagnostics(a, d):
+def diagnostics(a, root, d):
     """Build from immutable release ONNX, reusing policy and original calibration inputs."""
     d.mkdir()
     for key in ('policy.json', 'calib', 'libcustom_pool.so'):
-        if (a.out / key).exists():
-            (d / key).symlink_to(a.out / key)
+        src = (a.out if key == 'calib' else getattr(a, 'candidate', a.out)) / key
+        if src.exists():
+            (d / key).symlink_to(src)
     if (a.out / 'timing.cache').exists():
         shutil.copyfile(a.out / 'timing.cache', d / 'timing.cache')
     run(a.logs / 'compile.log', 'env', 'OUT=' + str(d), 'bash', TOOLS / 'build.sh', 'builder')
-    run(a.logs / 'mapping.log', ORT, HERE / 'layer_onnx.py', a.out, a.task, d, *a.onnx_modes)
+    run(a.logs / 'mapping.log', ORT, HERE / 'layer_onnx.py', root, a.task, d, *a.onnx_modes)
     for mode in a.modes:
         path = d / mode / a.task
         path.mkdir(parents=True)
         if mode in a.onnx_modes:
             for name in ('model.json', 'model.onnx'):
-                (path / name).symlink_to(a.out / mode / a.task / name)
+                (path / name).symlink_to(root / mode / a.task / name)
         run(
             a.logs / ('debug_' + mode + '.log'),
             d / 'build_engine',
@@ -184,20 +219,6 @@ def diagnostics(a, d):
             d / (mode + '.calib'),
             d / 'fp32.json',
         )
-
-
-def conv_types(layers, names):
-    """Match only exact inspector tokens, including horizontally fused heads."""
-    out = {}
-    for layer in layers['Layers']:
-        if 'Conv' not in layer['LayerType'] or 'Weights' not in layer:
-            continue
-        parts = set(layer['Name'].replace(' || ', ' + ').split(' + '))
-        for name in parts.intersection(names):
-            if name in out:
-                raise ValueError('Ambiguous engine layer ' + name)
-            out[name] = dict(weight=layer['Weights']['Type'], fused=layer['Name'])
-    return out
 
 
 def inventory(a, d):
@@ -219,7 +240,7 @@ def inventory(a, d):
         info[mode] = dict(
             release_weights=record['weights'],
             diagnostic_weights=weights,
-            release_layers=conv_types(load(a.out / mode / a.task / 'layers.json'), names),
+            release_layers=conv_types(load(source(a, mode) / mode / a.task / 'layers.json'), names),
             diagnostic_layers=conv_types(layers, names),
             release_sha256=record['sha256'][key],
             diagnostic_sha256=digest(path / 'model.engine'),
@@ -362,6 +383,22 @@ def frame_diffs(a, root, d, work, net, frames, i):
             for name in names
         }
         endpoint(mode, live)
+        if a.winner:
+            if mode == 'fp32':
+                fp32_outputs = live
+            else:
+                for order, name in enumerate(names, 1):
+                    row = dict(name=name, op='Output', tensor=name)
+                    for ref, values in [('fp32', fp32_outputs), ('pth', inputs)]:
+                        record(
+                            'release',
+                            ref + ' vs ' + mode,
+                            order,
+                            row,
+                            values[name],
+                            live[name],
+                            False,
+                        )
         compare('pth', mode)
         compare('onnx_qdq' if mode == 'int8_qdq' else 'onnx', mode)
         if mode != 'fp32':
@@ -390,16 +427,27 @@ def audit(a, root, diag, reports):
         save(a.output / 'frames.json', all_rows)
     from .layer_report import report
 
+    if a.winner:
+        for mode in a.modes:
+            verify_files(source(a, mode), a.manifests[mode]['sha256'])
+        if source_inputs(a, a.config, dict(split=a.split, labels=True)) != a.sources:
+            raise ValueError('Data changed during replay')
     report(a, reports, engines, load(diag / 'fp32.json'), ids, summarize(all_rows))
 
 
 def main():
     a = arguments()
-    with tempfile.TemporaryDirectory(prefix='bev-audit-') as work:
-        root, diag = Path(work) / 'release', Path(work) / 'diagnostics'
-        reports = production(a, root)
-        diagnostics(a, diag)
-        audit(a, root, diag, reports)
+    try:
+        prepare(a)
+        with tempfile.TemporaryDirectory(prefix='bev-audit-') as work:
+            root, diag = Path(work) / 'release', Path(work) / 'diagnostics'
+            reports = production(a, root)
+            diagnostics(a, root, diag)
+            audit(a, root, diag, reports)
+    except (Exception, SystemExit) as exc:
+        if load(a.output / 'status.json')['status'] != 'failed':
+            save(a.output / 'status.json', dict(status='failed', errors=[str(exc)]))
+        raise SystemExit(str(exc)) from exc
 
 
 if __name__ == '__main__':

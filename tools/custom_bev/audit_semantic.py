@@ -6,7 +6,9 @@ from pathlib import Path
 import numpy as np
 
 from custom_bev.cloud import read_scan
-from custom_bev.geometry import read_json, write_json
+from custom_bev.augmentation import transform_points
+from custom_bev.geometry import (calibration_for, check_grid_frame, grid_frame,
+                                 lidar_to_grid, read_json, write_json)
 from custom_bev.taxonomy import SEMANTIC_CLASSES, FREE, UNKNOWN, label_path, lidarseg_lut
 
 
@@ -48,7 +50,11 @@ def audit(data, work, build=None):
                 data / f['point_semantics'],
                 semantic=True,
             )
-            idx = np.floor((pts - z['lower_xyz']) / z['step_xyz']).astype(int)
+            calibration = calibration_for(data, f, optional=True)
+            matrix = lidar_to_grid(calibration)
+            check_grid_frame(z, grid_frame(calibration), label_path(data, f), matrix)
+            xyz = transform_points(pts, matrix)
+            idx = np.floor((xyz - z['lower_xyz']) / z['step_xyz']).astype(int)
             valid = (
                 ((idx >= 0) & (idx < y.shape[::-1])).all(1)
                 & (np.linalg.norm(pts, axis=1) >= 1.0)
